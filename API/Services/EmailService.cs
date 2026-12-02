@@ -268,10 +268,23 @@ public sealed class EmailService(
                 }
             }
 
-            var recipientEmail = request.RecipientEmail ?? customer.Email;
-            if (string.IsNullOrWhiteSpace(recipientEmail))
+            var configuredOverride = smtpConfig["OrderAcknowledgmentRecipientEmail"];
+            string? recipientEmail;
+            bool isOverrideActive = false;
+
+            if (!string.IsNullOrWhiteSpace(configuredOverride))
             {
-                recipientEmail = smtpConfig["FallbackRecipientEmail"];
+                recipientEmail = configuredOverride.Trim();
+                isOverrideActive = true;
+                logger.LogInformation("Order acknowledgment override active: all order acknowledgment emails routed EXCLUSIVELY to {OverrideEmail} (all CCs suppressed)", recipientEmail);
+            }
+            else
+            {
+                recipientEmail = request.RecipientEmail ?? customer.Email;
+                if (string.IsNullOrWhiteSpace(recipientEmail))
+                {
+                    recipientEmail = smtpConfig["FallbackRecipientEmail"];
+                }
             }
 
             if (string.IsNullOrWhiteSpace(recipientEmail))
@@ -305,19 +318,10 @@ public sealed class EmailService(
             message.To.Add(MailboxAddress.Parse(recipientEmail));
             message.Subject = $"Hyma | Web | Order | {request.OrderId}";
 
-            var configuredCcs = smtpConfig.GetSection("InternalCcEmails").Get<string[]>() ?? [];
-            foreach (var cc in configuredCcs)
+            if (!isOverrideActive)
             {
-                if (!string.IsNullOrWhiteSpace(cc))
-                {
-                    try { message.Cc.Add(MailboxAddress.Parse(cc.Trim())); }
-                    catch { /* skip invalid CC */ }
-                }
-            }
-
-            if (request.CcEmails != null)
-            {
-                foreach (var cc in request.CcEmails)
+                var configuredCcs = smtpConfig.GetSection("InternalCcEmails").Get<string[]>() ?? [];
+                foreach (var cc in configuredCcs)
                 {
                     if (!string.IsNullOrWhiteSpace(cc))
                     {
@@ -325,6 +329,22 @@ public sealed class EmailService(
                         catch { /* skip invalid CC */ }
                     }
                 }
+
+                if (request.CcEmails != null)
+                {
+                    foreach (var cc in request.CcEmails)
+                    {
+                        if (!string.IsNullOrWhiteSpace(cc))
+                        {
+                            try { message.Cc.Add(MailboxAddress.Parse(cc.Trim())); }
+                            catch { /* skip invalid CC */ }
+                        }
+                    }
+                }
+            }
+            else
+            {
+                logger.LogInformation("Suppressed all CC recipients because OrderAcknowledgmentRecipientEmail override is active.");
             }
 
             var builder = new BodyBuilder { HtmlBody = htmlBody };
@@ -429,6 +449,16 @@ public sealed class EmailService(
                 </style>
             </head>
             <body>
+                <!-- Automated System Notification Banner -->
+                <div style="background-color: #f0f7ff; border: 1px solid #c7dffd; border-left: 4px solid #1a5276; padding: 12px 16px; margin-bottom: 20px; border-radius: 6px; font-family: Arial, sans-serif;">
+                    <p style="margin: 0; font-size: 13px; color: #1a5276; font-weight: bold;">
+                        &#9432; Automated Order Acknowledgment Notice
+                    </p>
+                    <p style="margin: 4px 0 0 0; font-size: 12px; color: #333333; line-height: 1.5;">
+                        This email was automatically generated and processed by the <strong>PO-Brain Automation System</strong> following successful ERP order creation.
+                    </p>
+                </div>
+
                 <p>Dear Customer ,</p>
                 <p>Thanks for your order.</p>
                 <p>We acknowledge the receipt of the order copy. The material ordered against the Order No: <a href="#" style="color: #1a5276; text-decoration: underline;"><strong>{{orderId}}</strong></a> will be processed against the availability.</p>

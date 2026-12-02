@@ -572,82 +572,38 @@ public class FailedTransactionService(
             }
         }
 
-        // 6. Dispatch acknowledgment email using unified EmailService
-        bool emailSent = false;
-        string emailMessage = "";
+        // 6. Send order acknowledgment email after successful ERP insertion
         try
         {
-            var emailItems = lineItems.Select(itm =>
-            {
-                decimal qty = itm.Quantity > 0 ? itm.Quantity : 1;
-                decimal unitPrice = itm.UnitPrice;
-                decimal price = itm.Amount > 0 ? itm.Amount : (qty * unitPrice);
-                decimal discountPrice = customer.Discount > 0 ? Math.Round(price * (100 - customer.Discount) / 100m, 2) : price;
-                int gstRate = (int)Math.Round(itm.GstTax > 0 ? itm.GstTax : 18m);
-                decimal gstPrice = Math.Round(discountPrice * gstRate / 100m, 2);
-
-                return new OrderItemEmailDto
-                {
-                    OrderNo = newOrderId,
-                    ItemCode = itm.CatNumber,
-                    HsnCode = itm.HsnCode,
-                    GstRate = gstRate,
-                    CasNo = itm.CasNumber,
-                    ChemicalName = itm.ProductName,
-                    PackSize = itm.UnitOfMeasure,
-                    Quantity = qty,
-                    UnitPrice = unitPrice,
-                    Price = price,
-                    DiscountPercent = customer.Discount,
-                    DiscountPrice = discountPrice,
-                    GstPrice = gstPrice,
-                    TotalPrice = discountPrice + gstPrice
-                };
-            }).ToList();
-
-            var (sent, msg) = await emailService.SendOrderAcknowledgmentAsync(new OrderAcknowledgmentEmailRequest
+            logger.LogInformation("Dispatching order acknowledgment email for Order #{OrderId} (PO: {PoNum})...", newOrderId, poNumber);
+            var emailReq = new OrderAcknowledgmentEmailRequest
             {
                 OrderId = newOrderId,
                 PoNumber = poNumber,
-                RecipientEmail = emailToCheck,
-                Customer = new CustomerDetailsDto
-                {
-                    CompanyName = customer.CompanyName,
-                    CustomerName = customer.FullName ?? customer.CompanyName,
-                    Email = emailToCheck,
-                    ContactNo = customer.MobileNo,
-                    City = customer.City,
-                    GstNo = customer.GSTNo,
-                    Comments = commentText
-                },
-                Items = emailItems,
-                Comments = commentText,
-                AcceptanceDate = poDateStr
-            });
+                RecipientEmail = failedRecord.EmailFrom
+            };
 
-            emailSent = sent;
-            emailMessage = msg;
-            if (sent)
+            var emailResult = await emailService.SendOrderAcknowledgmentAsync(emailReq);
+            if (emailResult.Success)
             {
-                logger.LogInformation("Order #{OrderId} acknowledgment email dispatched successfully to {Email}", newOrderId, emailToCheck);
+                logger.LogInformation("✅ Order #{OrderId} acknowledgment email dispatched successfully during rerun: {Msg}",
+                    newOrderId, emailResult.Message);
             }
             else
             {
-                logger.LogWarning("Order #{OrderId} acknowledgment email dispatch returned false: {Msg}", newOrderId, msg);
+                logger.LogWarning("⚠️ Order #{OrderId} acknowledgment email failed during rerun: {Msg}",
+                    newOrderId, emailResult.Message);
             }
         }
         catch (Exception ex)
         {
-            logger.LogWarning(ex, "Failed sending order acknowledgment email for Order #{OrderId} (non-fatal)", newOrderId);
-            emailMessage = ex.Message;
+            logger.LogWarning(ex, "Failed to send order acknowledgment email for Order #{OrderId} during rerun (non-fatal)", newOrderId);
         }
 
         logger.LogInformation("Successfully reprocessed failed transaction ID={FailedId}, PO={PoNum}, NewOrderId={OrderId}",
             failedRecord.FailedId, poNumber, newOrderId);
 
-        string userMessage = emailSent
-            ? $"Successfully created ERP Order #{newOrderId} and sent acknowledgment email to {emailToCheck}."
-            : $"Successfully created ERP Order #{newOrderId}. (Email notice: {emailMessage})";
+        string userMessage = $"Successfully created ERP Order #{newOrderId}.";
 
         return new RerunFailedTransactionResponse
         {

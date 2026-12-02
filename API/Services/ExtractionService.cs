@@ -36,16 +36,20 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                 po.po_id           AS PoId,
                 po.po_number       AS PoNumber,
                 CONVERT(VARCHAR(10), po.po_date, 120) AS PoDate,
+                CONVERT(VARCHAR(19), po.created_at, 120) AS CreatedAt,
                 po.vendor_name     AS VendorName,
                 po.vendor_email    AS VendorEmail,
                 po.subtotal_amount AS SubTotalAmount,
+                po.total_discount_amount AS TotalDiscountAmount,
                 po.total_tax_amount AS TotalTaxAmount,
                 po.total_amount    AS TotalAmount,
                 po.delivery_address AS DeliveryAddress,
                 po.branch_location  AS BranchLocation,
                 s.status_name      AS StatusName,
                 ISNULL(po.is_erp_inserted, 0) AS IsErpInserted,
-                po.erp_order_id    AS ErpOrderId
+                po.erp_order_id    AS ErpOrderId,
+                po.erp_error_code  AS ErpErrorCode,
+                po.erp_error_reason AS ErpErrorReason
             FROM dbo.pobrain_purchase_orders po
             JOIN dbo.pobrain_lkp_status       s ON po.status_id = s.status_id
             WHERE po.po_number NOT LIKE 'TEMP-%'
@@ -78,7 +82,11 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                     li.quantity       AS Quantity,
                     li.unit_of_measure AS UnitOfMeasure,
                     li.unit_price     AS UnitPrice,
-                    li.amount         AS Amount
+                    li.amount         AS Amount,
+                    CAST(li.discount AS DECIMAL(18,2)) AS Discount,
+                    li.discount_price AS DiscountPrice,
+                    li.gst_rate       AS GstRate,
+                    li.gst_amount     AS GstAmount
                 FROM dbo.pobrain_purchase_order_line_items li
                 WHERE li.po_id IN ({idList})
                 ORDER BY li.line_number ASC
@@ -99,7 +107,11 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                         Quantity      = l.Quantity,
                         UnitOfMeasure = l.UnitOfMeasure,
                         UnitPrice     = l.UnitPrice,
-                        Amount        = l.Amount
+                        Amount        = l.Amount,
+                        Discount      = l.Discount,
+                        DiscountPrice = l.DiscountPrice,
+                        GstRate       = l.GstRate,
+                        GstAmount     = l.GstAmount
                     }).ToList()
                 );
         }
@@ -109,18 +121,22 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
             lineItemsByPo.TryGetValue(r.PoId, out var items);
             items ??= [];
             var firstItem = items.FirstOrDefault();
+            var basicTotal = items.Count > 0 ? items.Sum(i => i.Amount) : (decimal?)null;
 
             return new ExtractionDto
             {
                 PoId            = r.PoId,
                 PoNumber        = r.PoNumber,
                 PoDate          = r.PoDate,
+                CreatedAt       = r.CreatedAt,
                 VendorName      = r.VendorName,
                 VendorEmail     = r.VendorEmail,
                 ProductName     = firstItem?.ProductName ?? string.Empty,
                 CasNumber       = firstItem?.CasNumber,
                 Quantity        = firstItem?.Quantity ?? 0,
                 Amount          = firstItem?.Amount ?? 0,
+                BasicAmount     = basicTotal,
+                TotalDiscountAmount = r.TotalDiscountAmount,
                 SubTotalAmount  = r.SubTotalAmount,
                 TotalTaxAmount  = r.TotalTaxAmount,
                 TotalAmount     = r.TotalAmount,
@@ -130,13 +146,23 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                                   ? "Success" : "Failed",
                 IsErpInserted   = r.IsErpInserted == true,
                 ErpOrderId      = r.ErpOrderId,
+                ErpErrorCode    = r.ErpErrorCode,
+                ErpErrorReason  = r.ErpErrorReason,
                 Details         = new ExtractionDetailsDto
                 {
-                    PoNumber    = r.PoNumber,
-                    PoDate      = r.PoDate,
-                    VendorName  = r.VendorName,
-                    VendorEmail = r.VendorEmail,
-                    LineItems   = items
+                    PoNumber            = r.PoNumber,
+                    PoDate              = r.PoDate,
+                    CreatedAt           = r.CreatedAt,
+                    VendorName          = r.VendorName,
+                    VendorEmail         = r.VendorEmail,
+                    BasicAmount         = basicTotal,
+                    TotalDiscountAmount = r.TotalDiscountAmount,
+                    SubTotalAmount      = r.SubTotalAmount,
+                    TotalTaxAmount      = r.TotalTaxAmount,
+                    TotalAmount         = r.TotalAmount,
+                    ErpErrorCode        = r.ErpErrorCode,
+                    ErpErrorReason      = r.ErpErrorReason,
+                    LineItems           = items
                 }
             };
         });
@@ -193,16 +219,20 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                 po.po_id           AS PoId,
                 po.po_number       AS PoNumber,
                 CONVERT(VARCHAR(10), po.po_date, 120) AS PoDate,
+                CONVERT(VARCHAR(19), po.created_at, 120) AS CreatedAt,
                 po.vendor_name     AS VendorName,
                 po.vendor_email    AS VendorEmail,
                 po.subtotal_amount AS SubTotalAmount,
+                po.total_discount_amount AS TotalDiscountAmount,
                 po.total_tax_amount AS TotalTaxAmount,
                 po.total_amount    AS TotalAmount,
                 po.delivery_address AS DeliveryAddress,
                 po.branch_location  AS BranchLocation,
                 s.status_name      AS StatusName,
                 ISNULL(po.is_erp_inserted, 0) AS IsErpInserted,
-                po.erp_order_id    AS ErpOrderId
+                po.erp_order_id    AS ErpOrderId,
+                po.erp_error_code  AS ErpErrorCode,
+                po.erp_error_reason AS ErpErrorReason
             FROM dbo.pobrain_purchase_orders po
             JOIN dbo.pobrain_lkp_status       s ON po.status_id = s.status_id
             WHERE po.po_number NOT LIKE 'TEMP-%'
@@ -241,7 +271,11 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                     li.quantity       AS Quantity,
                     li.unit_of_measure AS UnitOfMeasure,
                     li.unit_price     AS UnitPrice,
-                    li.amount         AS Amount
+                    li.amount         AS Amount,
+                    CAST(li.discount AS DECIMAL(18,2)) AS Discount,
+                    li.discount_price AS DiscountPrice,
+                    li.gst_rate       AS GstRate,
+                    li.gst_amount     AS GstAmount
                 FROM dbo.pobrain_purchase_order_line_items li
                 WHERE li.po_id IN ({idList})
                 ORDER BY li.line_number ASC
@@ -262,7 +296,11 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                         Quantity      = l.Quantity,
                         UnitOfMeasure = l.UnitOfMeasure,
                         UnitPrice     = l.UnitPrice,
-                        Amount        = l.Amount
+                        Amount        = l.Amount,
+                        Discount      = l.Discount,
+                        DiscountPrice = l.DiscountPrice,
+                        GstRate       = l.GstRate,
+                        GstAmount     = l.GstAmount
                     }).ToList()
                 );
         }
@@ -272,18 +310,22 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
             lineItemsByPo.TryGetValue(r.PoId, out var items);
             items ??= [];
             var firstItem = items.FirstOrDefault();
+            var basicTotal = items.Count > 0 ? items.Sum(i => i.Amount) : (decimal?)null;
 
             return new ExtractionDto
             {
                 PoId            = r.PoId,
                 PoNumber        = r.PoNumber,
                 PoDate          = r.PoDate,
+                CreatedAt       = r.CreatedAt,
                 VendorName      = r.VendorName,
                 VendorEmail     = r.VendorEmail,
                 ProductName     = firstItem?.ProductName ?? string.Empty,
                 CasNumber       = firstItem?.CasNumber,
                 Quantity        = firstItem?.Quantity ?? 0,
                 Amount          = firstItem?.Amount ?? 0,
+                BasicAmount     = basicTotal,
+                TotalDiscountAmount = r.TotalDiscountAmount,
                 SubTotalAmount  = r.SubTotalAmount,
                 TotalTaxAmount  = r.TotalTaxAmount,
                 TotalAmount     = r.TotalAmount,
@@ -293,13 +335,23 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                                   ? "Success" : "Failed",
                 IsErpInserted   = r.IsErpInserted == true,
                 ErpOrderId      = r.ErpOrderId,
+                ErpErrorCode    = r.ErpErrorCode,
+                ErpErrorReason  = r.ErpErrorReason,
                 Details         = new ExtractionDetailsDto
                 {
-                    PoNumber    = r.PoNumber,
-                    PoDate      = r.PoDate,
-                    VendorName  = r.VendorName,
-                    VendorEmail = r.VendorEmail,
-                    LineItems   = items
+                    PoNumber            = r.PoNumber,
+                    PoDate              = r.PoDate,
+                    CreatedAt           = r.CreatedAt,
+                    VendorName          = r.VendorName,
+                    VendorEmail         = r.VendorEmail,
+                    BasicAmount         = basicTotal,
+                    TotalDiscountAmount = r.TotalDiscountAmount,
+                    SubTotalAmount      = r.SubTotalAmount,
+                    TotalTaxAmount      = r.TotalTaxAmount,
+                    TotalAmount         = r.TotalAmount,
+                    ErpErrorCode        = r.ErpErrorCode,
+                    ErpErrorReason      = r.ErpErrorReason,
+                    LineItems           = items
                 }
             };
         });
@@ -311,6 +363,23 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
             Page       = filter.Page,
             PageSize   = filter.PageSize
         };
+    }
+
+    public async Task<ExtractionDto?> GetByPoNumberAsync(string poNumber)
+    {
+        if (string.IsNullOrWhiteSpace(poNumber)) return null;
+
+        var decoded = Uri.UnescapeDataString(poNumber.Trim());
+        // Handle potential multi-encoded strings (e.g. %252F -> %2F -> /)
+        while (decoded.Contains('%') && Uri.UnescapeDataString(decoded) != decoded)
+        {
+            decoded = Uri.UnescapeDataString(decoded);
+        }
+
+        var paged = await GetAllAsync(decoded, 1, 10);
+        return paged.Data.FirstOrDefault(p => string.Equals(p.PoNumber, decoded, StringComparison.OrdinalIgnoreCase))
+            ?? paged.Data.FirstOrDefault(p => string.Equals(p.PoNumber, poNumber.Trim(), StringComparison.OrdinalIgnoreCase))
+            ?? paged.Data.FirstOrDefault();
     }
 
     public async Task<byte[]> ExportToCsvAsync(ExtractionFilterRequest filter)
@@ -328,16 +397,20 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                 po.po_id           AS PoId,
                 po.po_number       AS PoNumber,
                 CONVERT(VARCHAR(10), po.po_date, 120) AS PoDate,
+                CONVERT(VARCHAR(19), po.created_at, 120) AS CreatedAt,
                 po.vendor_name     AS VendorName,
                 po.vendor_email    AS VendorEmail,
                 po.subtotal_amount AS SubTotalAmount,
+                po.total_discount_amount AS TotalDiscountAmount,
                 po.total_tax_amount AS TotalTaxAmount,
                 po.total_amount    AS TotalAmount,
                 po.delivery_address AS DeliveryAddress,
                 po.branch_location  AS BranchLocation,
                 s.status_name      AS StatusName,
                 ISNULL(po.is_erp_inserted, 0) AS IsErpInserted,
-                po.erp_order_id    AS ErpOrderId
+                po.erp_order_id    AS ErpOrderId,
+                po.erp_error_code  AS ErpErrorCode,
+                po.erp_error_reason AS ErpErrorReason
             FROM dbo.pobrain_purchase_orders po
             JOIN dbo.pobrain_lkp_status       s ON po.status_id = s.status_id
             WHERE po.po_number NOT LIKE 'TEMP-%'
@@ -375,7 +448,11 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                     li.quantity       AS Quantity,
                     li.unit_of_measure AS UnitOfMeasure,
                     li.unit_price     AS UnitPrice,
-                    li.amount         AS Amount
+                    li.amount         AS Amount,
+                    CAST(li.discount AS DECIMAL(18,2)) AS Discount,
+                    li.discount_price AS DiscountPrice,
+                    li.gst_rate       AS GstRate,
+                    li.gst_amount     AS GstAmount
                 FROM dbo.pobrain_purchase_order_line_items li
                 WHERE li.po_id IN ({idList})
                 ORDER BY li.line_number ASC
@@ -396,13 +473,17 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                         Quantity      = l.Quantity,
                         UnitOfMeasure = l.UnitOfMeasure,
                         UnitPrice     = l.UnitPrice,
-                        Amount        = l.Amount
+                        Amount        = l.Amount,
+                        Discount      = l.Discount,
+                        DiscountPrice = l.DiscountPrice,
+                        GstRate       = l.GstRate,
+                        GstAmount     = l.GstAmount
                     }).ToList()
                 );
         }
 
         var csv = new StringBuilder();
-        csv.AppendLine("PO Number,PO Date,Vendor Name,Vendor Email,Sub Total,Tax,Total Amount,Product Name,CAS Number,Cat Number,HSN Code,Quantity,UOM,Unit Price,Item Amount,Delivery Address,Branch Location,Status");
+        csv.AppendLine("PO Number,PO Date,Vendor Name,Vendor Email,Sub Total,Total Discount,Tax,Total Amount,Product Name,CAS Number,Cat Number,HSN Code,Quantity,UOM,Unit Price,Basic Amount,Discount %,Net Amount,GST %,GST Amount,Delivery Address,Branch Location,Status");
 
         foreach (var po in poRows)
         {
@@ -411,13 +492,13 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
 
             if (items == null || items.Count == 0)
             {
-                csv.AppendLine($"{EscapeCsv(po.PoNumber)},{EscapeCsv(po.PoDate)},{EscapeCsv(po.VendorName)},{EscapeCsv(po.VendorEmail)},{po.SubTotalAmount},{po.TotalTaxAmount},{po.TotalAmount},,,,,,,,{EscapeCsv(po.DeliveryAddress)},{EscapeCsv(po.BranchLocation)},{status_display}");
+                csv.AppendLine($"{EscapeCsv(po.PoNumber)},{EscapeCsv(po.PoDate)},{EscapeCsv(po.VendorName)},{EscapeCsv(po.VendorEmail)},{po.SubTotalAmount},{po.TotalDiscountAmount},{po.TotalTaxAmount},{po.TotalAmount},,,,,,,,,,,,{EscapeCsv(po.DeliveryAddress)},{EscapeCsv(po.BranchLocation)},{status_display}");
             }
             else
             {
                 foreach (var item in items)
                 {
-                    csv.AppendLine($"{EscapeCsv(po.PoNumber)},{EscapeCsv(po.PoDate)},{EscapeCsv(po.VendorName)},{EscapeCsv(po.VendorEmail)},{po.SubTotalAmount},{po.TotalTaxAmount},{po.TotalAmount},{EscapeCsv(item.ProductName)},{EscapeCsv(item.CasNumber)},{EscapeCsv(item.CatNumber)},{EscapeCsv(item.HsnCode)},{item.Quantity},{EscapeCsv(item.UnitOfMeasure)},{item.UnitPrice},{item.Amount},{EscapeCsv(po.DeliveryAddress)},{EscapeCsv(po.BranchLocation)},{status_display}");
+                    csv.AppendLine($"{EscapeCsv(po.PoNumber)},{EscapeCsv(po.PoDate)},{EscapeCsv(po.VendorName)},{EscapeCsv(po.VendorEmail)},{po.SubTotalAmount},{po.TotalDiscountAmount},{po.TotalTaxAmount},{po.TotalAmount},{EscapeCsv(item.ProductName)},{EscapeCsv(item.CasNumber)},{EscapeCsv(item.CatNumber)},{EscapeCsv(item.HsnCode)},{item.Quantity},{EscapeCsv(item.UnitOfMeasure)},{item.UnitPrice},{item.Amount},{item.Discount},{item.DiscountPrice},{item.GstRate},{item.GstAmount},{EscapeCsv(po.DeliveryAddress)},{EscapeCsv(po.BranchLocation)},{status_display}");
                 }
             }
         }
@@ -438,33 +519,41 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
 
     private sealed class PoHeaderRow
     {
-        public long    PoId            { get; set; }
-        public string  PoNumber        { get; set; } = null!;
-        public string? PoDate          { get; set; }
-        public string? VendorName      { get; set; }
-        public string? VendorEmail     { get; set; }
-        public decimal? SubTotalAmount { get; set; }
-        public decimal? TotalTaxAmount { get; set; }
-        public decimal? TotalAmount    { get; set; }
-        public string? DeliveryAddress { get; set; }
-        public string? BranchLocation  { get; set; }
-        public string  StatusName      { get; set; } = null!;
-        public bool?   IsErpInserted   { get; set; }
-        public long?   ErpOrderId      { get; set; }
+        public long     PoId                { get; set; }
+        public string   PoNumber            { get; set; } = null!;
+        public string?  PoDate              { get; set; }
+        public string?  CreatedAt           { get; set; }
+        public string?  VendorName          { get; set; }
+        public string?  VendorEmail         { get; set; }
+        public decimal? SubTotalAmount      { get; set; }
+        public decimal? TotalDiscountAmount { get; set; }
+        public decimal? TotalTaxAmount      { get; set; }
+        public decimal? TotalAmount         { get; set; }
+        public string?  DeliveryAddress     { get; set; }
+        public string?  BranchLocation      { get; set; }
+        public string   StatusName          { get; set; } = null!;
+        public bool?    IsErpInserted       { get; set; }
+        public long?    ErpOrderId          { get; set; }
+        public string?  ErpErrorCode        { get; set; }
+        public string?  ErpErrorReason       { get; set; }
     }
 
     private sealed class LineItemRow
     {
-        public long    LineItemId    { get; set; }
-        public long    PoId          { get; set; }
-        public int     LineNumber    { get; set; }
-        public string? ProductName   { get; set; }
-        public string? CasNumber     { get; set; }
-        public string? CatNumber     { get; set; }
-        public string? HsnCode       { get; set; }
-        public decimal Quantity      { get; set; }
-        public string? UnitOfMeasure { get; set; }
-        public decimal UnitPrice     { get; set; }
-        public decimal Amount        { get; set; }
+        public long     LineItemId    { get; set; }
+        public long     PoId          { get; set; }
+        public int      LineNumber    { get; set; }
+        public string?  ProductName   { get; set; }
+        public string?  CasNumber     { get; set; }
+        public string?  CatNumber     { get; set; }
+        public string?  HsnCode       { get; set; }
+        public decimal  Quantity      { get; set; }
+        public string?  UnitOfMeasure { get; set; }
+        public decimal  UnitPrice     { get; set; }
+        public decimal  Amount        { get; set; }
+        public decimal? Discount      { get; set; }
+        public decimal? DiscountPrice { get; set; }
+        public decimal? GstRate       { get; set; }
+        public decimal? GstAmount     { get; set; }
     }
 }

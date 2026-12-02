@@ -18,6 +18,29 @@ public class ExtractionsController(IExtractionService extractionService, ILogger
         [FromQuery] int pageSize = 50) =>
         Ok(await extractionService.GetAllAsync(search, page, pageSize));
 
+    [HttpGet("details")]
+    public async Task<IActionResult> GetDetails([FromQuery] string poNumber)
+    {
+        if (string.IsNullOrWhiteSpace(poNumber))
+            return BadRequest(new { message = "poNumber parameter is required." });
+
+        var item = await extractionService.GetByPoNumberAsync(poNumber);
+        if (item == null)
+            return NotFound(new { message = $"Purchase Order '{poNumber}' was not found." });
+
+        return Ok(item);
+    }
+
+    [HttpGet("{*poNumber}")]
+    public async Task<IActionResult> GetByPoNumber([FromRoute] string poNumber)
+    {
+        var item = await extractionService.GetByPoNumberAsync(poNumber);
+        if (item == null)
+            return NotFound(new { message = $"Purchase Order '{poNumber}' was not found." });
+
+        return Ok(item);
+    }
+
     [HttpPost("filter")]
     public async Task<IActionResult> GetWithFilters([FromBody] ExtractionFilterRequest filter) =>
         Ok(await extractionService.GetAllWithFiltersAsync(filter));
