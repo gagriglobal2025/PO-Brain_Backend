@@ -23,13 +23,16 @@ public class FailedTransactionService(
         return countRows.FirstOrDefault()?.Total ?? 0;
     }
 
-    public async Task<PagedResponse<FailedTransactionDto>> GetAllAsync(string? search, int page, int pageSize)
+    public async Task<PagedResponse<FailedTransactionDto>> GetAllAsync(string? search, int page, int pageSize, string? errorType = null)
     {
         page     = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 200);
         int offset = (page - 1) * pageSize;
 
         var pattern = string.IsNullOrWhiteSpace(search) ? "%" : $"%{search.Trim()}%";
+        var errFilter = string.IsNullOrWhiteSpace(errorType) || errorType.Equals("all", StringComparison.OrdinalIgnoreCase)
+            ? "all"
+            : errorType.Trim().ToUpperInvariant();
 
         var countRows = await db.Database.SqlQuery<CountRow>($"""
             SELECT COUNT(*) AS Total
@@ -37,7 +40,23 @@ public class FailedTransactionService(
             WHERE is_reprocessed = 0
               AND (po_number    LIKE {pattern}
                 OR product_name LIKE {pattern}
-                OR email_from   LIKE {pattern})
+                OR email_from   LIKE {pattern}
+                OR error_reason LIKE {pattern})
+              AND ({errFilter} = 'all'
+                OR ({errFilter} = 'CUSTOMER_NOT_FOUND' AND error_reason LIKE '%CUSTOMER_NOT_FOUND%')
+                OR ({errFilter} = 'MISSING_PRICE' AND (error_reason LIKE '%MISSING_PRICE%' OR error_reason LIKE '%no pricing%' OR error_reason LIKE '%commercial pricing%'))
+                OR ({errFilter} = 'MISSING_EMAIL' AND error_reason LIKE '%MISSING_EMAIL%')
+                OR ({errFilter} = 'DUPLICATE' AND error_reason LIKE '%Duplicate%')
+                OR ({errFilter} = 'BACKGROUND_JOB_FAILED' AND (
+                    error_reason LIKE '%ERP_UNKNOWN_ERROR%'
+                    OR error_reason LIKE '%Unknown Error%'
+                    OR error_reason LIKE '%Error code:%'
+                    OR error_reason LIKE '%insufficient_quota%'
+                    OR error_reason LIKE '%No extractable%'
+                    OR error_reason LIKE '%Expecting property%'
+                    OR error_reason LIKE '%PIPELINE_ERROR%'
+                    OR po_number = 'UNKNOWN'
+                )))
             """).ToListAsync();
 
         int total = countRows.FirstOrDefault()?.Total ?? 0;
@@ -58,7 +77,23 @@ public class FailedTransactionService(
             WHERE is_reprocessed = 0
               AND (po_number    LIKE {pattern}
                 OR product_name LIKE {pattern}
-                OR email_from   LIKE {pattern})
+                OR email_from   LIKE {pattern}
+                OR error_reason LIKE {pattern})
+              AND ({errFilter} = 'all'
+                OR ({errFilter} = 'CUSTOMER_NOT_FOUND' AND error_reason LIKE '%CUSTOMER_NOT_FOUND%')
+                OR ({errFilter} = 'MISSING_PRICE' AND (error_reason LIKE '%MISSING_PRICE%' OR error_reason LIKE '%no pricing%' OR error_reason LIKE '%commercial pricing%'))
+                OR ({errFilter} = 'MISSING_EMAIL' AND error_reason LIKE '%MISSING_EMAIL%')
+                OR ({errFilter} = 'DUPLICATE' AND error_reason LIKE '%Duplicate%')
+                OR ({errFilter} = 'BACKGROUND_JOB_FAILED' AND (
+                    error_reason LIKE '%ERP_UNKNOWN_ERROR%'
+                    OR error_reason LIKE '%Unknown Error%'
+                    OR error_reason LIKE '%Error code:%'
+                    OR error_reason LIKE '%insufficient_quota%'
+                    OR error_reason LIKE '%No extractable%'
+                    OR error_reason LIKE '%Expecting property%'
+                    OR error_reason LIKE '%PIPELINE_ERROR%'
+                    OR po_number = 'UNKNOWN'
+                )))
             ORDER BY failed_at DESC
             OFFSET {offset} ROWS FETCH NEXT {pageSize} ROWS ONLY
             """).ToListAsync();

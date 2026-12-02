@@ -15,8 +15,9 @@ public class FailedTransactionsController(IFailedTransactionService service, ILo
     public async Task<IActionResult> GetAll(
         [FromQuery] string? search,
         [FromQuery] int page     = 1,
-        [FromQuery] int pageSize = 50) =>
-        Ok(await service.GetAllAsync(search, page, pageSize));
+        [FromQuery] int pageSize = 50,
+        [FromQuery] string? errorType = null) =>
+        Ok(await service.GetAllAsync(search, page, pageSize, errorType));
 
     [HttpGet("count")]
     public async Task<IActionResult> GetPendingCount() =>

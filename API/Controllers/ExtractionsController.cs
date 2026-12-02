@@ -15,8 +15,20 @@ public class ExtractionsController(IExtractionService extractionService, ILogger
     public async Task<IActionResult> GetAll(
         [FromQuery] string? search,
         [FromQuery] int page     = 1,
-        [FromQuery] int pageSize = 50) =>
-        Ok(await extractionService.GetAllAsync(search, page, pageSize));
+        [FromQuery] int pageSize = 50,
+        [FromQuery] string? erpStatus = null,
+        [FromQuery] string? errorCode = null) =>
+        Ok(await extractionService.GetAllAsync(search, page, pageSize, erpStatus, errorCode));
+
+    [HttpPost("mark-seen")]
+    public async Task<IActionResult> MarkAsSeen([FromQuery] string poNumber)
+    {
+        if (string.IsNullOrWhiteSpace(poNumber))
+            return BadRequest(new { message = "poNumber parameter is required." });
+
+        var updated = await extractionService.MarkAsSeenAsync(poNumber);
+        return Ok(new { success = updated });
+    }
 
     [HttpGet("details")]
     public async Task<IActionResult> GetDetails([FromQuery] string poNumber)

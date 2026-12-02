@@ -418,8 +418,17 @@ def parse_email_structure(raw_bytes: bytes) -> Dict[str, Any]:
         disposition = part.get("Content-Disposition", "") or ""
         filename = _decode_hdr(part.get_filename() or "")
 
-        # Detect PDF attachment
-        if "attachment" in disposition.lower() or filename.lower().endswith(".pdf") or ctype == "application/pdf":
+        # Detect PDF, Excel, or CSV attachment
+        fname_l = filename.lower()
+        is_supported_ext = fname_l.endswith((".pdf", ".xlsx", ".xlsm", ".xls", ".csv"))
+        is_supported_ctype = ctype in (
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-excel",
+            "text/csv",
+            "application/csv",
+        )
+        if "attachment" in disposition.lower() or is_supported_ext or is_supported_ctype:
             payload = part.get_payload(decode=True)
             if payload and filename:
                 attachments.append((filename, bytes(payload)))
@@ -500,6 +509,60 @@ def extract_text_from_pdf(pdf_path: str) -> Tuple[str, bool]:
         return ocr, True
         
     return "", False
+
+
+def extract_text_from_excel(excel_path: str) -> str:
+    """Extracts all sheets from an Excel (.xlsx/.xlsm/.xls) file as structured text."""
+    lines: List[str] = []
+    ext = os.path.splitext(excel_path)[1].lower()
+    try:
+        if ext in (".xlsx", ".xlsm"):
+            import openpyxl
+            wb = openpyxl.load_workbook(excel_path, data_only=True)
+            for sheet_name in wb.sheetnames:
+                ws = wb[sheet_name]
+                lines.append(f"--- Sheet: {sheet_name} ---")
+                for row in ws.iter_rows(values_only=True):
+                    cells = [str(c).strip() if c is not None else "" for c in row]
+                    if any(cells):
+                        lines.append(",".join(f'"{v.replace(chr(34), chr(34)*2)}"' if ("," in v or "\n" in v) else v for v in cells))
+            return "\n".join(lines).strip()
+    except Exception as exc:
+        log.warning(f"openpyxl extraction failed on {excel_path}: {exc}. Trying pandas fallback.")
+
+    try:
+        import pandas as pd
+        sheets = pd.read_excel(excel_path, sheet_name=None, header=None)
+        for sheet_name, df in sheets.items():
+            lines.append(f"--- Sheet: {sheet_name} ---")
+            lines.append(df.fillna("").to_csv(index=False, header=False))
+        return "\n".join(lines).strip()
+    except Exception as exc:
+        log.warning(f"Excel extraction failed on {excel_path}: {exc}")
+        return ""
+
+
+def extract_text_from_csv(csv_path: str) -> str:
+    """Extracts raw text from a CSV attachment."""
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            with open(csv_path, "r", encoding=enc, errors="strict") as f:
+                return f.read().strip()
+        except Exception:
+            continue
+    with open(csv_path, "r", encoding="utf-8", errors="replace") as f:
+        return f.read().strip()
+
+
+def extract_text_from_attachment(file_path: str) -> Tuple[str, bool, str]:
+    """Routes attachment extraction by extension. Returns (text, is_ocr_used, file_type)."""
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext in (".xlsx", ".xlsm", ".xls"):
+        return extract_text_from_excel(file_path), False, ext.lstrip(".")
+    if ext == ".csv":
+        return extract_text_from_csv(file_path), False, "csv"
+    text, ocr_used = extract_text_from_pdf(file_path)
+    return text, ocr_used, "pdf"
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -2247,15 +2310,14 @@ def save_parsed_data_to_db(
                 
                 if ENABLE_LEGACY_ERP_INSERT:
                     try:
-                        # Validation: Email body order (no PDF) with only product details and no prices
-                        is_body_email = not has_pdf_attachment
+                        # Validation: Any PO (email body or attachment) with only product details and no commercial prices
                         all_zero_prices = (
                             (grand_total is None or grand_total <= 0) and
                             all((itm[4]["price"] is None or itm[4]["price"] <= 0) for itm in line_fins)
                         )
-                        if is_body_email and all_zero_prices:
+                        if all_zero_prices:
                             err_code = "MISSING_PRICE"
-                            raise ValueError("No price information found in email body (Total amount is 0.00). Commercial pricing is required before ERP order creation.")
+                            raise ValueError("No price information found (Total amount is 0.00). Commercial pricing is required before ERP order creation.")
 
                         if not v_email:
                             err_code = "MISSING_EMAIL"
@@ -2826,16 +2888,18 @@ def process_single_email_bytes(raw_bytes: bytes, uid: Optional[str], watcher: Op
         is_ocr_needed = False
 
         if attachments:
-            # Route A: Extract ALL attached PDF(s)
-            source_type = "PDF_ATTACHMENT"
+            # Route A: Extract ALL attached documents (PDF / Excel / CSV)
+            source_type = "ATTACHMENT"
             now_attach = now_ist()
             extracted_text_blocks = []
             
             with tempfile.TemporaryDirectory() as tmpdir:
                 for att_idx, (filename, payload) in enumerate(attachments, 1):
-                    pdf_path = os.path.join(tmpdir, f"{att_idx}_{filename}")
-                    with open(pdf_path, "wb") as f:
+                    att_path = os.path.join(tmpdir, f"{att_idx}_{filename}")
+                    with open(att_path, "wb") as f:
                         f.write(payload)
+
+                    att_ext = (os.path.splitext(filename)[1].lstrip(".").lower() or "pdf")[:20]
 
                     # Insert attachment metadata into dbo.pobrain_email_attachments (Status: ATTACH_PARSING = 12)
                     with _db_conn() as conn:
@@ -2846,9 +2910,9 @@ def process_single_email_bytes(raw_bytes: bytes, uid: Optional[str], watcher: Op
                         INSERT INTO dbo.pobrain_email_attachments (
                             email_id, file_name, file_type, file_size_bytes, storage_path, file_hash, 
                             status_id, ocr_required, created_at, created_by
-                        ) OUTPUT INSERTED.attachment_id VALUES (?, ?, 'pdf', ?, '/storage/temp', ?, 12, 0, DATEADD(MINUTE, 330, GETUTCDATE()), 'SYSTEM')
+                        ) OUTPUT INSERTED.attachment_id VALUES (?, ?, ?, ?, '/storage/temp', ?, 12, 0, DATEADD(MINUTE, 330, GETUTCDATE()), 'SYSTEM')
                         """
-                        cursor.execute(sql_att, email_db_id, filename[:500], len(payload), file_hash)
+                        cursor.execute(sql_att, email_db_id, filename[:500], att_ext, len(payload), file_hash)
                         att_row = cursor.fetchone()
                         att_id = att_row[0] if att_row else None
                         if attachment_db_id is None:
@@ -2859,9 +2923,9 @@ def process_single_email_bytes(raw_bytes: bytes, uid: Optional[str], watcher: Op
 
                     log_to_db(email_db_id, "INFO", f"Saved attachment metadata for #{att_idx} ({filename}). Hash = {file_hash[:16]}...", sender, subject, correlation_id)
 
-                    # Extract Text (Native vs OCR)
+                    # Extract Text (PDF / OCR / Excel / CSV)
                     now_parse = now_ist()
-                    att_text, is_ocr_needed = extract_text_from_pdf(pdf_path)
+                    att_text, is_ocr_needed, _ = extract_text_from_attachment(att_path)
                     
                     with _db_conn() as conn:
                         cursor = conn.cursor()

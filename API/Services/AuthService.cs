@@ -12,6 +12,8 @@ namespace POBrain.API.Services;
 
 public class AuthService(PoBrainDbContext db, IConfiguration config, IEmailService emailService, ILogger<AuthService> log) : IAuthService
 {
+    private static volatile bool _refreshTableEnsured;
+
     public async Task<LoginResponse> LoginAsync(LoginRequest request, string? ipAddress)
     {
         var user = await db.Users.FirstOrDefaultAsync(u => u.Email == request.Email);
@@ -42,14 +44,19 @@ public class AuthService(PoBrainDbContext db, IConfiguration config, IEmailServi
         user.UpdatedAt = AppClock.NowIst;
         await db.SaveChangesAsync();
 
+        var expiryMinutes = int.TryParse(config["JwtSettings:ExpiryMinutes"], out var m) ? m : 60;
+        var refreshToken = await IssueRefreshTokenAsync(user.UserId, ipAddress);
+
         log.LogInformation("User {Username} logged in from {IP}", user.Username, ipAddress);
 
         return new LoginResponse
         {
-            Success = true,
-            Message = "Login successful.",
-            Token   = GenerateToken(user),
-            User    = new UserInfo
+            Success          = true,
+            Message          = "Login successful.",
+            Token            = GenerateToken(user),
+            RefreshToken     = refreshToken,
+            ExpiresInMinutes = expiryMinutes,
+            User             = new UserInfo
             {
                 Id       = user.UserId,
                 Username = user.Username,
@@ -58,6 +65,82 @@ public class AuthService(PoBrainDbContext db, IConfiguration config, IEmailServi
                 Role     = user.Role
             }
         };
+    }
+
+    public async Task<LoginResponse> RefreshTokenAsync(string refreshToken, string? ipAddress)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken))
+            return Fail("Invalid refresh token.");
+
+        await EnsureRefreshTokensTableAsync();
+        var tokenHash = HashToken(refreshToken.Trim());
+        var nowIst = AppClock.NowIst;
+
+        var existing = await db.Database.SqlQuery<RefreshTokenRow>($"""
+            SELECT TOP 1
+                refresh_token_id AS RefreshTokenId,
+                user_id          AS UserId,
+                expires_at       AS ExpiresAt,
+                revoked_at       AS RevokedAt
+            FROM dbo.pobrain_refresh_tokens
+            WHERE token_hash = {tokenHash}
+            """).FirstOrDefaultAsync();
+
+        if (existing is null || existing.RevokedAt.HasValue || existing.ExpiresAt <= nowIst)
+            return Fail("Refresh token is invalid or expired. Please log in again.");
+
+        var user = await db.Users.FirstOrDefaultAsync(u => u.UserId == existing.UserId && u.IsActive);
+        if (user is null)
+            return Fail("User account is inactive or no longer exists.");
+
+        var newRefreshToken = GenerateRefreshToken();
+        var newHash = HashToken(newRefreshToken);
+        var refreshDays = int.TryParse(config["JwtSettings:RefreshTokenExpiryDays"], out var d) ? d : 7;
+        var newExpiresAt = nowIst.AddDays(refreshDays);
+        var expiryMinutes = int.TryParse(config["JwtSettings:ExpiryMinutes"], out var m) ? m : 60;
+
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE dbo.pobrain_refresh_tokens
+            SET revoked_at = {nowIst},
+                replaced_by_token_hash = {newHash}
+            WHERE refresh_token_id = {existing.RefreshTokenId}
+            """);
+
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO dbo.pobrain_refresh_tokens (user_id, token_hash, expires_at, created_at, created_by_ip)
+            VALUES ({user.UserId}, {newHash}, {newExpiresAt}, {nowIst}, {ipAddress})
+            """);
+
+        return new LoginResponse
+        {
+            Success          = true,
+            Message          = "Token refreshed successfully.",
+            Token            = GenerateToken(user),
+            RefreshToken     = newRefreshToken,
+            ExpiresInMinutes = expiryMinutes,
+            User             = new UserInfo
+            {
+                Id       = user.UserId,
+                Username = user.Username,
+                Email    = user.Email,
+                FullName = user.FullName ?? user.Username,
+                Role     = user.Role
+            }
+        };
+    }
+
+    public async Task RevokeRefreshTokenAsync(string refreshToken)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken)) return;
+        await EnsureRefreshTokensTableAsync();
+        var tokenHash = HashToken(refreshToken.Trim());
+        var nowIst = AppClock.NowIst;
+
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE dbo.pobrain_refresh_tokens
+            SET revoked_at = {nowIst}
+            WHERE token_hash = {tokenHash} AND revoked_at IS NULL
+            """);
     }
 
     public async Task<(bool Success, string Message)> ForgotPasswordAsync(string email, string? ipAddress)
@@ -220,11 +303,72 @@ public class AuthService(PoBrainDbContext db, IConfiguration config, IEmailServi
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
+    private async Task EnsureRefreshTokensTableAsync()
+    {
+        if (_refreshTableEnsured) return;
+        await db.Database.ExecuteSqlRawAsync("""
+            IF NOT EXISTS (SELECT 1 FROM sys.tables WHERE name = 'pobrain_refresh_tokens' AND schema_id = SCHEMA_ID('dbo'))
+            BEGIN
+                CREATE TABLE dbo.pobrain_refresh_tokens (
+                    refresh_token_id BIGINT IDENTITY(1,1) PRIMARY KEY,
+                    user_id INT NOT NULL,
+                    token_hash NVARCHAR(128) NOT NULL,
+                    expires_at DATETIME2 NOT NULL,
+                    created_at DATETIME2 NOT NULL CONSTRAINT DF_pobrain_rt_created DEFAULT DATEADD(MINUTE, 330, GETUTCDATE()),
+                    created_by_ip NVARCHAR(64) NULL,
+                    revoked_at DATETIME2 NULL,
+                    replaced_by_token_hash NVARCHAR(128) NULL,
+                    CONSTRAINT FK_pobrain_rt_user FOREIGN KEY (user_id) REFERENCES dbo.pobrain_users(user_id) ON DELETE CASCADE
+                );
+                CREATE INDEX IX_pobrain_rt_token_hash ON dbo.pobrain_refresh_tokens(token_hash);
+                CREATE INDEX IX_pobrain_rt_user_id ON dbo.pobrain_refresh_tokens(user_id);
+            END
+            """);
+        _refreshTableEnsured = true;
+    }
+
+    private async Task<string> IssueRefreshTokenAsync(int userId, string? ipAddress)
+    {
+        await EnsureRefreshTokensTableAsync();
+        var rawToken = GenerateRefreshToken();
+        var tokenHash = HashToken(rawToken);
+        var refreshDays = int.TryParse(config["JwtSettings:RefreshTokenExpiryDays"], out var d) ? d : 7;
+        var nowIst = AppClock.NowIst;
+        var expiresAt = nowIst.AddDays(refreshDays);
+
+        await db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO dbo.pobrain_refresh_tokens (user_id, token_hash, expires_at, created_at, created_by_ip)
+            VALUES ({userId}, {tokenHash}, {expiresAt}, {nowIst}, {ipAddress})
+            """);
+
+        return rawToken;
+    }
+
+    private static string GenerateRefreshToken() =>
+        Convert.ToBase64String(RandomNumberGenerator.GetBytes(64))
+            .Replace("+", "-")
+            .Replace("/", "_")
+            .TrimEnd('=');
+
+    private static string HashToken(string token)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(token));
+        return Convert.ToHexString(bytes);
+    }
+
+    private sealed class RefreshTokenRow
+    {
+        public long RefreshTokenId { get; set; }
+        public int UserId { get; set; }
+        public DateTime ExpiresAt { get; set; }
+        public DateTime? RevokedAt { get; set; }
+    }
+
     private string GenerateToken(User user)
     {
         var key    = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(config["JwtSettings:SecretKey"]!));
         var creds  = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
-        var expiry = int.TryParse(config["JwtSettings:ExpiryMinutes"], out var m) ? m : 480;
+        var expiry = int.TryParse(config["JwtSettings:ExpiryMinutes"], out var m) ? m : 60;
 
         var claims = new[]
         {

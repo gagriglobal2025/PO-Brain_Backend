@@ -59,5 +59,6 @@ public class ExtractionDto
     public long? ErpOrderId { get; init; }
     public string? ErpErrorCode { get; init; }
     public string? ErpErrorReason { get; init; }
+    public bool IsSeen { get; init; }
     public ExtractionDetailsDto? Details { get; init; }
 }

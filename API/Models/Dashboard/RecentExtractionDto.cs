@@ -9,6 +9,8 @@ public class RecentExtractionDto
     public decimal Amount { get; init; }
     public decimal TotalAmount { get; init; }
     public string Status { get; init; } = null!;
+    public string? ErpErrorCode { get; init; }
+    public string? ErrorReason { get; init; }
     public string? PoDate { get; init; }
     public string? CreatedAt { get; init; }
 }

@@ -23,6 +23,11 @@ pdf2image>=1.17.0              # Convert PDF pages to PIL images for OCR
 pytesseract>=0.3.10            # Python wrapper for Tesseract OCR
 Pillow>=10.3.0                 # PIL image processing (required by pytesseract)
 
+# ── Excel Extraction ────────────────────────────────────────
+openpyxl>=3.1.0                # .xlsx / .xlsm workbook reader
+pandas>=2.2.0                  # Fallback Excel reader
+xlrd>=2.0.1                    # Legacy .xls support for pandas
+
 # ── Logging / Console Colours ───────────────────────────────
 colorlog>=6.8.2                # Colourized log output for console
 

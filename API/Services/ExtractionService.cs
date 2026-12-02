@@ -8,13 +8,19 @@ namespace POBrain.API.Services;
 
 public class ExtractionService(PoBrainDbContext db) : IExtractionService
 {
-    public async Task<PagedResponse<ExtractionDto>> GetAllAsync(string? search, int page, int pageSize)
+    public async Task<PagedResponse<ExtractionDto>> GetAllAsync(string? search, int page, int pageSize, string? erpStatus = null, string? errorCode = null)
     {
         page     = Math.Max(1, page);
         pageSize = Math.Clamp(pageSize, 1, 200);
         int offset = (page - 1) * pageSize;
 
         var pattern = string.IsNullOrWhiteSpace(search) ? "%" : $"%{search.Trim()}%";
+        var erpFilter = string.IsNullOrWhiteSpace(erpStatus) || erpStatus.Equals("all", StringComparison.OrdinalIgnoreCase)
+            ? "all"
+            : erpStatus.Trim().ToLowerInvariant();
+        var errFilter = string.IsNullOrWhiteSpace(errorCode) || errorCode.Equals("all", StringComparison.OrdinalIgnoreCase)
+            ? "%"
+            : errorCode.Trim();
 
         var countRows = await db.Database.SqlQuery<CountRow>($"""
             SELECT COUNT(*) AS Total
@@ -27,6 +33,10 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                     WHERE li.po_id = po.po_id 
                       AND (li.product_name LIKE {pattern} OR li.cas_number LIKE {pattern})
                 ))
+              AND ({erpFilter} = 'all'
+                OR ({erpFilter} = 'inserted' AND ISNULL(po.is_erp_inserted, 0) = 1)
+                OR ({erpFilter} = 'not_inserted' AND ISNULL(po.is_erp_inserted, 0) = 0))
+              AND ({errFilter} = '%' OR ISNULL(po.erp_error_code, '') LIKE {errFilter})
             """).ToListAsync();
 
         int total = countRows.FirstOrDefault()?.Total ?? 0;
@@ -49,7 +59,8 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                 ISNULL(po.is_erp_inserted, 0) AS IsErpInserted,
                 po.erp_order_id    AS ErpOrderId,
                 po.erp_error_code  AS ErpErrorCode,
-                po.erp_error_reason AS ErpErrorReason
+                po.erp_error_reason AS ErpErrorReason,
+                ISNULL(po.is_seen, 0) AS IsSeen
             FROM dbo.pobrain_purchase_orders po
             JOIN dbo.pobrain_lkp_status       s ON po.status_id = s.status_id
             WHERE po.po_number NOT LIKE 'TEMP-%'
@@ -60,6 +71,10 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                     WHERE li.po_id = po.po_id 
                       AND (li.product_name LIKE {pattern} OR li.cas_number LIKE {pattern})
                 ))
+              AND ({erpFilter} = 'all'
+                OR ({erpFilter} = 'inserted' AND ISNULL(po.is_erp_inserted, 0) = 1)
+                OR ({erpFilter} = 'not_inserted' AND ISNULL(po.is_erp_inserted, 0) = 0))
+              AND ({errFilter} = '%' OR ISNULL(po.erp_error_code, '') LIKE {errFilter})
             ORDER BY po.created_at DESC
             OFFSET {offset} ROWS FETCH NEXT {pageSize} ROWS ONLY
             """).ToListAsync();
@@ -148,6 +163,7 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                 ErpOrderId      = r.ErpOrderId,
                 ErpErrorCode    = r.ErpErrorCode,
                 ErpErrorReason  = r.ErpErrorReason,
+                IsSeen          = r.IsSeen,
                 Details         = new ExtractionDetailsDto
                 {
                     PoNumber            = r.PoNumber,
@@ -232,7 +248,8 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                 ISNULL(po.is_erp_inserted, 0) AS IsErpInserted,
                 po.erp_order_id    AS ErpOrderId,
                 po.erp_error_code  AS ErpErrorCode,
-                po.erp_error_reason AS ErpErrorReason
+                po.erp_error_reason AS ErpErrorReason,
+                ISNULL(po.is_seen, 0) AS IsSeen
             FROM dbo.pobrain_purchase_orders po
             JOIN dbo.pobrain_lkp_status       s ON po.status_id = s.status_id
             WHERE po.po_number NOT LIKE 'TEMP-%'
@@ -337,6 +354,7 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                 ErpOrderId      = r.ErpOrderId,
                 ErpErrorCode    = r.ErpErrorCode,
                 ErpErrorReason  = r.ErpErrorReason,
+                IsSeen          = r.IsSeen,
                 Details         = new ExtractionDetailsDto
                 {
                     PoNumber            = r.PoNumber,
@@ -382,6 +400,26 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
             ?? paged.Data.FirstOrDefault();
     }
 
+    public async Task<bool> MarkAsSeenAsync(string poNumber)
+    {
+        if (string.IsNullOrWhiteSpace(poNumber)) return false;
+
+        var decoded = Uri.UnescapeDataString(poNumber.Trim());
+        while (decoded.Contains('%') && Uri.UnescapeDataString(decoded) != decoded)
+        {
+            decoded = Uri.UnescapeDataString(decoded);
+        }
+
+        var rows = await db.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE dbo.pobrain_purchase_orders
+            SET is_seen = 1
+            WHERE po_number = {decoded}
+              AND ISNULL(is_seen, 0) = 0
+            """);
+
+        return rows > 0;
+    }
+
     public async Task<byte[]> ExportToCsvAsync(ExtractionFilterRequest filter)
     {
         var pattern = string.IsNullOrWhiteSpace(filter.Search) ? "%" : $"%{filter.Search.Trim()}%";
@@ -410,7 +448,8 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
                 ISNULL(po.is_erp_inserted, 0) AS IsErpInserted,
                 po.erp_order_id    AS ErpOrderId,
                 po.erp_error_code  AS ErpErrorCode,
-                po.erp_error_reason AS ErpErrorReason
+                po.erp_error_reason AS ErpErrorReason,
+                ISNULL(po.is_seen, 0) AS IsSeen
             FROM dbo.pobrain_purchase_orders po
             JOIN dbo.pobrain_lkp_status       s ON po.status_id = s.status_id
             WHERE po.po_number NOT LIKE 'TEMP-%'
@@ -536,6 +575,7 @@ public class ExtractionService(PoBrainDbContext db) : IExtractionService
         public long?    ErpOrderId          { get; set; }
         public string?  ErpErrorCode        { get; set; }
         public string?  ErpErrorReason       { get; set; }
+        public bool     IsSeen              { get; set; }
     }
 
     private sealed class LineItemRow

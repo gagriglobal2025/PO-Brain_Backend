@@ -45,25 +45,33 @@ public class DashboardService(PoBrainDbContext db) : IDashboardService
                 CASE WHEN po.is_erp_inserted = 1 THEN 'SUCCESS'
                      WHEN ft.failed_id IS NOT NULL THEN 'FAILED'
                      ELSE 'PENDING'
-                END                                                     AS StatusName
+                END                                                     AS StatusName,
+                po.erp_error_code                                       AS ErpErrorCode,
+                COALESCE(ft.error_reason, po.erp_error_reason)          AS ErrorReason
             FROM dbo.pobrain_purchase_orders po
-            LEFT JOIN dbo.pobrain_failed_transactions ft 
-                ON po.po_number = ft.po_number AND ft.is_reprocessed = 0
+            OUTER APPLY (
+                SELECT TOP 1 failed_id, error_reason
+                FROM dbo.pobrain_failed_transactions ft
+                WHERE ft.po_number = po.po_number AND ft.is_reprocessed = 0
+                ORDER BY ft.failed_at DESC
+            ) ft
             WHERE po.po_number NOT LIKE 'TEMP-%'
             ORDER BY po.created_at DESC
             """).ToListAsync();
 
         return rows.Select(r => new RecentExtractionDto
         {
-            Id          = r.PoNumber,
-            PoNumber    = r.PoNumber,
-            Name        = r.VendorName,
-            VendorName  = r.VendorName,
-            Amount      = r.TotalAmount,
-            TotalAmount = r.TotalAmount,
-            Status      = r.StatusName,
-            PoDate      = r.PoDate?.ToString("yyyy-MM-dd"),
-            CreatedAt   = r.CreatedAt.ToString("o")
+            Id           = r.PoNumber,
+            PoNumber     = r.PoNumber,
+            Name         = r.VendorName,
+            VendorName   = r.VendorName,
+            Amount       = r.TotalAmount,
+            TotalAmount  = r.TotalAmount,
+            Status       = r.StatusName,
+            ErpErrorCode = r.ErpErrorCode,
+            ErrorReason  = r.ErrorReason,
+            PoDate       = r.PoDate?.ToString("yyyy-MM-dd"),
+            CreatedAt    = r.CreatedAt.ToString("o")
         });
     }
 
@@ -145,12 +153,14 @@ public class DashboardService(PoBrainDbContext db) : IDashboardService
 
     private sealed class RecentRow
     {
-        public string    PoNumber    { get; set; } = null!;
-        public string    VendorName  { get; set; } = null!;
-        public decimal   TotalAmount { get; set; }
-        public DateTime? PoDate      { get; set; }
-        public DateTime  CreatedAt   { get; set; }
-        public string    StatusName  { get; set; } = null!;
+        public string    PoNumber     { get; set; } = null!;
+        public string    VendorName   { get; set; } = null!;
+        public decimal   TotalAmount  { get; set; }
+        public DateTime? PoDate       { get; set; }
+        public DateTime  CreatedAt    { get; set; }
+        public string    StatusName   { get; set; } = null!;
+        public string?   ErpErrorCode { get; set; }
+        public string?   ErrorReason  { get; set; }
     }
 
     private sealed class SnapRow
