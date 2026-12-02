@@ -75,42 +75,60 @@ def now_ist() -> datetime:
     """Current time in Indian Standard Time (timezone-aware)."""
     return datetime.now(IST)
 
-OPENAI_API_KEY = os.environ.get(
-    "OPENAI_API_KEY",
-    "your-openai-api-key-here"
-)
-OPENAI_MODEL   = "gpt-4o"
+def _load_dotenv() -> None:
+    """Load key=value pairs from .env alongside this script without requiring python-dotenv."""
+    env_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    if not os.path.isfile(env_path):
+        return
+    with open(env_path, "r", encoding="utf-8") as f:
+        for raw_line in f:
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, val = line.split("=", 1)
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, val)
+
+
+_load_dotenv()
+
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "")
+OPENAI_MODEL   = os.environ.get("OPENAI_MODEL", "gpt-4o")
 
 IMAP_HOST             = "imap.gmail.com"
 IMAP_PORT             = 993
 IMAP_USE_SSL          = True
-IMAP_USERNAME         = "ggitggitggit@gmail.com"
-IMAP_PASSWORD         = "iksajinexdzpgzax"
+IMAP_USERNAME         = os.environ.get("IMAP_USERNAME", "")
+IMAP_PASSWORD         = os.environ.get("IMAP_PASSWORD", "")
 IMAP_MAILBOX          = "INBOX"
 IMAP_POLL_INTERVAL    = 60
 IMAP_PROCESSED_FOLDER = "processed"
 IMAP_FAILED_FOLDER    = "failed"
 IMAP_SKIPPED_FOLDER   = "skipped"
 
-# ── SMTP (OUTBOUND EMAIL) CONFIGURATION ─────────────────────────────────────
-# Used for sending order acknowledgment emails to customers + internal copies.
-# Uses the same Gmail account as IMAP; port 587 = STARTTLS (recommended for Gmail).
+# ── OUTBOUND EMAIL CONFIGURATION ──────────────────────────────────────────────
+# Enabled: Order acknowledgment emails are sent after successful ERP insertion.
+# When OrderAcknowledgmentRecipientEmail is configured in appsettings.json,
+# all order acknowledgment emails are routed EXCLUSIVELY to that address.
+ENABLE_OUTBOUND_EMAILS  = True
+
 SMTP_HOST          = "smtp.gmail.com"
 SMTP_PORT          = 587
 SMTP_USERNAME      = IMAP_USERNAME    # same Gmail account
 SMTP_PASSWORD      = IMAP_PASSWORD    # same app password
 SMTP_FROM_NAME     = "Hyma Synthesis"
 SMTP_FROM_ADDRESS  = IMAP_USERNAME
-# Internal copy of every order acknowledgment is always CC'd here (temporary testing additions included):
 SMTP_INTERNAL_CC   = ["plnarayana23@gmail.com"]
 
 
 # ── BRANCH EMAIL IMAP CONFIGURATIONS ─────────────────────────────────────────
-HYDERABAD_IMAP_USERNAME = "jingchaka1@gmail.com"
-HYDERABAD_IMAP_PASSWORD = "auabgwlblbekbuhy"
+HYDERABAD_IMAP_USERNAME = os.environ.get("HYDERABAD_IMAP_USERNAME", "")
+HYDERABAD_IMAP_PASSWORD = os.environ.get("HYDERABAD_IMAP_PASSWORD", "")
 
-BANGLORE_IMAP_USERNAME  = "narayanagagri@gmail.com"
-BANGLORE_IMAP_PASSWORD  = "aefcccrrtuuijijy"
+BANGLORE_IMAP_USERNAME  = os.environ.get("BANGLORE_IMAP_USERNAME", "")
+BANGLORE_IMAP_PASSWORD  = os.environ.get("BANGLORE_IMAP_PASSWORD", "")
 
 # ── BRANCH EMAIL CONFIGURATION ──────────────────────────────────────────────
 # Configure recipient addresses that route to Hyderabad or Bangalore.
@@ -132,6 +150,7 @@ PO_SENDER_BLOCKLIST = [
     "linkedin.com", "notion.so", "ollama.com", "kaggle.com", "docusign.com",
     "adobe.com", "lovable.dev", "n8n.io", "openai.com", "skywork.ai",
     "vapi.ai", "exotel.com", "mail.google.com", "accounts.google.com",
+    "hymasynthesis123@gmail.com", "ggitggitggit@gmail.com",
 ]
 
 # ── LEGACY ERP INSERT (tblClientOrder / tblComment / SAT_WebOrder_Tracking) ───
@@ -149,12 +168,12 @@ PO_SENDER_BLOCKLIST = [
 # Set to False to disable writing to the ERP tables entirely.
 ENABLE_LEGACY_ERP_INSERT = True
 
-# Dynamic DB Credentials provided by user
-MSSQL_SERVER   = "3.109.43.10,8016"
-MSSQL_DATABASE = "hyma_testdb"
-MSSQL_USERNAME = "avrasynt_db"
-MSSQL_PASSWORD = "avra_1234"
-MSSQL_DRIVER   = "ODBC Driver 17 for SQL Server"
+# Dynamic DB Credentials loaded from .env / environment
+MSSQL_SERVER   = os.environ.get("MSSQL_SERVER", "")
+MSSQL_DATABASE = os.environ.get("MSSQL_DATABASE", "")
+MSSQL_USERNAME = os.environ.get("MSSQL_USERNAME", "")
+MSSQL_PASSWORD = os.environ.get("MSSQL_PASSWORD", "")
+MSSQL_DRIVER   = os.environ.get("MSSQL_DRIVER", "ODBC Driver 17 for SQL Server")
 
 LOG_LEVEL = "INFO"
 
@@ -399,8 +418,17 @@ def parse_email_structure(raw_bytes: bytes) -> Dict[str, Any]:
         disposition = part.get("Content-Disposition", "") or ""
         filename = _decode_hdr(part.get_filename() or "")
 
-        # Detect PDF attachment
-        if "attachment" in disposition.lower() or filename.lower().endswith(".pdf") or ctype == "application/pdf":
+        # Detect PDF, Excel, or CSV attachment
+        fname_l = filename.lower()
+        is_supported_ext = fname_l.endswith((".pdf", ".xlsx", ".xlsm", ".xls", ".csv"))
+        is_supported_ctype = ctype in (
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/vnd.ms-excel",
+            "text/csv",
+            "application/csv",
+        )
+        if "attachment" in disposition.lower() or is_supported_ext or is_supported_ctype:
             payload = part.get_payload(decode=True)
             if payload and filename:
                 attachments.append((filename, bytes(payload)))
@@ -483,21 +511,87 @@ def extract_text_from_pdf(pdf_path: str) -> Tuple[str, bool]:
     return "", False
 
 
+def extract_text_from_excel(excel_path: str) -> str:
+    """Extracts all sheets from an Excel (.xlsx/.xlsm/.xls) file as structured text."""
+    lines: List[str] = []
+    ext = os.path.splitext(excel_path)[1].lower()
+    try:
+        if ext in (".xlsx", ".xlsm"):
+            import openpyxl
+            wb = openpyxl.load_workbook(excel_path, data_only=True)
+            for sheet_name in wb.sheetnames:
+                ws = wb[sheet_name]
+                lines.append(f"--- Sheet: {sheet_name} ---")
+                for row in ws.iter_rows(values_only=True):
+                    cells = [str(c).strip() if c is not None else "" for c in row]
+                    if any(cells):
+                        lines.append(",".join(f'"{v.replace(chr(34), chr(34)*2)}"' if ("," in v or "\n" in v) else v for v in cells))
+            return "\n".join(lines).strip()
+    except Exception as exc:
+        log.warning(f"openpyxl extraction failed on {excel_path}: {exc}. Trying pandas fallback.")
+
+    try:
+        import pandas as pd
+        sheets = pd.read_excel(excel_path, sheet_name=None, header=None)
+        for sheet_name, df in sheets.items():
+            lines.append(f"--- Sheet: {sheet_name} ---")
+            lines.append(df.fillna("").to_csv(index=False, header=False))
+        return "\n".join(lines).strip()
+    except Exception as exc:
+        log.warning(f"Excel extraction failed on {excel_path}: {exc}")
+        return ""
+
+
+def extract_text_from_csv(csv_path: str) -> str:
+    """Extracts raw text from a CSV attachment."""
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            with open(csv_path, "r", encoding=enc, errors="strict") as f:
+                return f.read().strip()
+        except Exception:
+            continue
+    with open(csv_path, "r", encoding="utf-8", errors="replace") as f:
+        return f.read().strip()
+
+
+def extract_text_from_attachment(file_path: str) -> Tuple[str, bool, str]:
+    """Routes attachment extraction by extension. Returns (text, is_ocr_used, file_type)."""
+    ext = os.path.splitext(file_path)[1].lower()
+    if ext in (".xlsx", ".xlsm", ".xls"):
+        return extract_text_from_excel(file_path), False, ext.lstrip(".")
+    if ext == ".csv":
+        return extract_text_from_csv(file_path), False, "csv"
+    text, ocr_used = extract_text_from_pdf(file_path)
+    return text, ocr_used, "pdf"
+
+
 # ═════════════════════════════════════════════════════════════════════════════
 #  §5  AI EXTRACTION ENGINE
 # ═════════════════════════════════════════════════════════════════════════════
 
 _SYSTEM_PROMPT = """You are a senior intelligent PO document processing AI.
 Your job is to read the provided text (which is either extracted from a PDF attachment or parsed from an email body text) and extract Purchase Order data.
+DO NOT CALCULATE OR INVENT NUMBERS. Extract exact numbers printed on the document.
 
 RULES:
 1. Extract ALL line items as a JSON array of objects. One object per product/chemical line item.
-2. If multiple items belong to the same PO, create separate objects (repeat PO-level fields like po_number, delivery_address, vendor, etc. in every row).
-3. Extract exact numeric GST TAX amounts only (ignore %, ignore currency symbols). Labeled: CGST, SGST, IGST. If only a percentage exists with no amount, set to null.
-4. Convert dates to YYYY-MM-DD format.
-5. Do NOT invent or guess values. Set missing items to null.
-6. Return ONLY the valid JSON array. Do not include markdown code blocks, explanation text, or fences.
-7. IDENTITY RULE — READ CAREFULLY: "HYMA SYNTHESIS PRIVATE LIMITED" (a.k.a. "Hyma Synthesis",
+2. If multiple items belong to the same PO, repeat PO-level fields (po_number, vendor, delivery_address, and PO summary totals) in every line item object.
+3. For discounts:
+   - If the PO prints a discount value / currency amount (e.g. "Disc (Value): 540.00" or "Discount: 19,372.50"), extract it in "discount_amount".
+   - If the PO prints a discount percentage (e.g. "10%"), extract it in "discount_percent".
+   - If no discount is shown, set both to null.
+4. For line amounts:
+   - "basic_amount": the line price before discount (e.g. Basic Amount = 1200.00, or quantity * unit_price).
+   - "net_amount": the final line total after discount, before tax (e.g. Total = 660.00). If no discount is present, net_amount equals basic_amount.
+5. For PO-level summary totals (usually printed at the bottom of the table or footer):
+   - "po_basic_amount": printed overall Basic / Gross amount before discount (e.g. 43050.00).
+   - "po_total_discount": printed overall Total Discount amount (e.g. 19372.50).
+   - "po_subtotal_amount": printed Sub Total after discount, before tax (e.g. 23677.50).
+   - "po_total_tax": printed Total Tax / GST (e.g. 4261.96).
+   - "po_grand_total": printed Grand Total / Total PO value (e.g. 27939.46).
+6. Convert dates to YYYY-MM-DD format. Missing items set to null.
+7. Return ONLY the valid JSON array. Do not include markdown code blocks, explanation text, or fences.
+8. IDENTITY RULE — READ CAREFULLY: "HYMA SYNTHESIS PRIVATE LIMITED" (a.k.a. "Hyma Synthesis",
    PAN AASPA3762P, GST 36AAFCA3762P1Z8, address A/28/1/19 Road No.15 IDA Nacharam Hyderabad 500076)
    is US — the SUPPLIER who RECEIVES this Purchase Order and ships the goods. The PO is issued BY a
    customer TO us. Therefore vendor_name and vendor_email must be the CUSTOMER who issued the PO
@@ -505,36 +599,34 @@ RULES:
    block labelled "Vendor Name", "Goods Supplier Details", "Supplier", or "To:" — those refer to us.
 
 FIELDS MAP:
-- po_number        → Purchase Order #, PO No, Order Number
-- po_date          → Date PO was issued (format YYYY-MM-DD)
-- vendor_name      → The CUSTOMER / BUYER company that ISSUED this PO and to whom the goods are
-                     delivered (the company shown in the PO header/logo, the bill-to / ship-to /
-                     delivery-plant party). NEVER "Hyma Synthesis" — that is us, the supplier.
-                     Examples: "FDC Limited", "Dr. Reddy's Laboratories Ltd."
-- vendor_email     → The BUYER's / CUSTOMER's contact email — look under "Contact Details", "Buyer",
-                     "Buyer's Name", "E Mail ID", or the purchase contact of the PO-issuing company.
-                     NEVER our (Hyma Synthesis) email.
-- delivery_address → Delivery / shipping destination
-- gst_number       → GSTIN / GST Registration # of vendor or buyer
-- cgst_number      → CGST tax amount ONLY (numeric value, e.g. 450)
-- sgst_number      → SGST tax amount ONLY (numeric value, e.g. 450)
-- igst_number      → IGST tax amount ONLY (numeric value, e.g. 900)
-- product_name     → Chemical / item / product description
-- cas_number       → CAS chemical registry number (e.g. 64-17-5)
-- cat_number       → Catalog number or part code
-- hsn_code         → HSN/SAC code
-- pack_size        → Pack / packing size of the item AS PRINTED ON THE PO, e.g. "100 mg",
-                     "1 kg", "500 ml", "25 KG", "10 x 6 ml". This is the physical pack the
-                     product is supplied in — NOT the ordered quantity. null if not shown.
-                     Do NOT invent or normalise an internal code; copy what the PO says.
-- quantity         → Qty ordered (numeric only, no units)
-- unit_of_measure  → unit of measure (e.g. bottles, kg, L)
-- unit_price       → price per unit (numeric)
-- amount           → total line price (quantity * unit_price)
-- discount         → Discount PERCENT for the line if the PO prints one (numeric only,
-                     e.g. 10 for "10%"). null if the PO shows no discount.
-- gst_rate         → Total GST PERCENT for the line if the PO prints one (numeric only,
-                     e.g. 18 for "GST @ 18%" or "IGST 18%"). null if not shown.
+- po_number            → Purchase Order #, PO No, Order Number
+- po_date              → Date PO was issued (format YYYY-MM-DD)
+- vendor_name          → The CUSTOMER / BUYER company that ISSUED this PO and to whom goods are delivered. NEVER "Hyma Synthesis".
+- vendor_email         → The BUYER's / CUSTOMER's contact email. NEVER our (Hyma Synthesis) email.
+- delivery_address     → Delivery / shipping destination
+- gst_number           → GSTIN / GST Registration # of vendor or buyer
+- po_basic_amount      → Overall printed Basic / Gross amount before discount (numeric)
+- po_total_discount    → Overall printed Total Discount amount (numeric)
+- po_subtotal_amount   → Overall printed Sub Total after discount, before tax (numeric)
+- po_total_tax         → Overall printed Total Tax / GST amount (numeric)
+- po_grand_total       → Overall printed Grand Total (numeric)
+- product_name         → Chemical / item / product description
+- cas_number           → CAS chemical registry number (e.g. 64-17-5)
+- cat_number           → Catalog number or part code
+- hsn_code             → HSN/SAC code
+- pack_size            → Pack / packing size as printed on the PO (e.g. "100 mg", "1 kg")
+- quantity             → Qty ordered (numeric only)
+- unit_of_measure      → Unit of measure (e.g. bottles, kg, L, NOS)
+- unit_price           → Price per unit (numeric)
+- basic_amount         → Line basic/gross amount before discount (numeric)
+- discount_percent     → Discount % for the line if printed as a % (numeric only)
+- discount_amount      → Discount currency amount/value for the line if printed as a value (numeric only)
+- net_amount           → Final line total after discount, before tax (numeric)
+- gst_rate             → Total GST % for the line (numeric, e.g. 18 for 18% or CGST:9% + SGST:9%)
+- gst_amount           → Total GST amount for the line (numeric)
+- cgst_number          → CGST tax amount ONLY (numeric value, e.g. 450)
+- sgst_number          → SGST tax amount ONLY (numeric value, e.g. 450)
+- igst_number          → IGST tax amount ONLY (numeric value, e.g. 900)
 
 OUTPUT FORMAT:
 [
@@ -545,9 +637,11 @@ OUTPUT FORMAT:
     "vendor_email": null,
     "delivery_address": null,
     "gst_number": null,
-    "cgst_number": null,
-    "sgst_number": null,
-    "igst_number": null,
+    "po_basic_amount": null,
+    "po_total_discount": null,
+    "po_subtotal_amount": null,
+    "po_total_tax": null,
+    "po_grand_total": null,
     "product_name": null,
     "cas_number": null,
     "cat_number": null,
@@ -556,9 +650,15 @@ OUTPUT FORMAT:
     "quantity": null,
     "unit_of_measure": null,
     "unit_price": null,
-    "amount": null,
-    "discount": null,
-    "gst_rate": null
+    "basic_amount": null,
+    "discount_percent": null,
+    "discount_amount": null,
+    "net_amount": null,
+    "gst_rate": null,
+    "gst_amount": null,
+    "cgst_number": null,
+    "sgst_number": null,
+    "igst_number": null
   }
 ]"""
 
@@ -642,84 +742,116 @@ def lookup_person_id_by_email(cursor, email: str) -> Optional[int]:
     return info["person_id"] if info else None
 
 
-def resolve_product_details(cursor, cas: Optional[Any], po_catalog_no: Optional[Any], product_name: Optional[str] = None) -> Tuple[Optional[str], Optional[str]]:
-    """Resolve both CatalogNo and HSNCODE from dbo.tblGroupSubNames.
+def resolve_product_details(cursor, cas: Optional[Any], po_catalog_no: Optional[Any], product_name: Optional[str] = None) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """Resolve CatalogNo, HSNCODE, CAS, and ChemicalName from dbo.tblGroupSubNames.
 
     Returns:
-        Tuple[Optional[str], Optional[str]]: (resolved_catalog_no, resolved_hsn_code)
+        Tuple[Optional[str], Optional[str], Optional[str], Optional[str]]: (resolved_catalog_no, resolved_hsn_code, resolved_cas_no, resolved_chemical_name)
     """
     printed = str(po_catalog_no).strip() if po_catalog_no and str(po_catalog_no).strip() else None
     cas_key = str(cas).strip() if cas and str(cas).strip() else None
 
     resolved_cat = None
+    resolved_name = None
 
     try:
         # 1. Validate the PO-printed catalog number against the master.
         if printed:
             cursor.execute(
-                "SELECT TOP 1 CatalogNo FROM dbo.tblGroupSubNames "
+                "SELECT TOP 1 CatalogNo, ChemicalName FROM dbo.tblGroupSubNames "
                 "WHERE LTRIM(RTRIM(CatalogNo)) = ?",
                 printed,
             )
             row = cursor.fetchone()
             if row:
                 resolved_cat = row[0]
+                if row[1] and str(row[1]).strip():
+                    resolved_name = str(row[1]).strip()
 
         # 2. Resolve by CAS only when it is unambiguous (single distinct catalog).
         if not resolved_cat and cas_key:
             cursor.execute(
-                "SELECT DISTINCT CatalogNo FROM dbo.tblGroupSubNames "
+                "SELECT DISTINCT CatalogNo, ChemicalName FROM dbo.tblGroupSubNames "
                 "WHERE LTRIM(RTRIM(Cas)) = ? AND CatalogNo IS NOT NULL "
                 "AND LTRIM(RTRIM(CatalogNo)) <> ''",
                 cas_key,
             )
-            matches = [r[0] for r in cursor.fetchall()]
+            matches = cursor.fetchall()
             if len(matches) == 1:
-                resolved_cat = matches[0]
+                resolved_cat = matches[0][0]
+                if matches[0][1] and str(matches[0][1]).strip():
+                    resolved_name = str(matches[0][1]).strip()
 
         # 3. Fall back to matching by ChemicalName (product name)
         if not resolved_cat and product_name and product_name.strip():
             p_name = product_name.strip()
             # Try exact match first
             cursor.execute(
-                "SELECT TOP 1 CatalogNo FROM dbo.tblGroupSubNames "
+                "SELECT TOP 1 CatalogNo, ChemicalName FROM dbo.tblGroupSubNames "
                 "WHERE LTRIM(RTRIM(ChemicalName)) = ?",
                 p_name,
             )
             row = cursor.fetchone()
             if row:
                 resolved_cat = row[0]
+                if row[1] and str(row[1]).strip():
+                    resolved_name = str(row[1]).strip()
             else:
                 # Try substring match
                 cursor.execute(
-                    "SELECT TOP 1 CatalogNo FROM dbo.tblGroupSubNames "
+                    "SELECT TOP 1 CatalogNo, ChemicalName FROM dbo.tblGroupSubNames "
                     "WHERE ChemicalName LIKE ?",
                     f"%{p_name}%",
                 )
                 row = cursor.fetchone()
                 if row:
                     resolved_cat = row[0]
+                    if row[1] and str(row[1]).strip():
+                        resolved_name = str(row[1]).strip()
     except Exception as e:
         log.warning(f"Failed to resolve CatalogNo (cas={cas}, printed={po_catalog_no}, name={product_name}): {e}")
 
     # Fallback catalog code
     final_cat = resolved_cat if resolved_cat else printed
 
-    # Fetch corresponding HSNCODE if we resolved a catalog number
+    # Fetch corresponding HSNCODE, CAS, and ChemicalName from master if we resolved a catalog number
     final_hsn = None
+    final_cas = cas_key
     if final_cat:
         try:
             cursor.execute(
-                "SELECT TOP 1 HSNCODE FROM dbo.tblGroupSubNames WHERE LTRIM(RTRIM(CatalogNo)) = ? AND HSNCODE IS NOT NULL",
+                "SELECT TOP 1 HSNCODE, Cas, ChemicalName FROM dbo.tblGroupSubNames WHERE LTRIM(RTRIM(CatalogNo)) = ?",
                 final_cat,
             )
             row = cursor.fetchone()
             if row:
-                final_hsn = str(row[0]).strip()
+                if row[0] is not None and str(row[0]).strip():
+                    final_hsn = str(row[0]).strip()
+                if not final_cas and row[1] is not None and str(row[1]).strip():
+                    final_cas = str(row[1]).strip()
+                if not resolved_name and row[2] is not None and str(row[2]).strip():
+                    resolved_name = str(row[2]).strip()
         except Exception as e:
-            log.warning(f"Failed to retrieve HSNCODE for CatalogNo {final_cat}: {e}")
+            log.warning(f"Failed to retrieve HSNCODE/CAS/ChemicalName for CatalogNo {final_cat}: {e}")
 
-    return final_cat, final_hsn
+    return final_cat, final_hsn, final_cas, resolved_name
+
+
+def clean_product_name(extracted_name: Optional[str], catalog_code: Optional[str], resolved_name: Optional[str]) -> str:
+    """Enrich or clean product name using the master ChemicalName when missing or equal to catalog code."""
+    raw = extracted_name.strip() if (extracted_name and _has_value(extracted_name)) else ""
+    is_placeholder_or_code = False
+    if not raw or raw.lower() in ("unspecified item", "unspecified", "unknown", "item", "null", "none", "-"):
+        is_placeholder_or_code = True
+    elif catalog_code:
+        c_code = re.sub(r'[^a-zA-Z0-9]', '', catalog_code).upper()
+        c_name = re.sub(r'[^a-zA-Z0-9]', '', raw).upper()
+        if c_name == c_code:
+            is_placeholder_or_code = True
+
+    if is_placeholder_or_code and resolved_name and _has_value(resolved_name):
+        return resolved_name[:500]
+    return raw[:500] if raw else (resolved_name[:500] if resolved_name else "Unspecified Item")
 
 
 def parse_pack_to_base_units(pack_str: Optional[str]) -> Optional[Tuple[float, str]]:
@@ -828,6 +960,21 @@ def lookup_db_unit_price(cursor, catalog_no: Optional[str], pack_size: Optional[
 
 def lookup_erp_error(cursor, error_code: str) -> Dict[str, str]:
     """Retrieve error reason and recommended solution from the master error lookup table."""
+    known_defaults = {
+        "MISSING_PRICE": {
+            "reason": "No pricing details found in the email body (Total amount is 0.00). Commercial pricing is required before creating an ERP order.",
+            "solution": "Review requested products with sales/pricing team, provide quotation or update line item prices, then click Rerun to push order to ERP."
+        },
+        "MISSING_EMAIL": {
+            "reason": "No customer email address was found in the PO document or email sender.",
+            "solution": "Associate customer email with this PO and rerun."
+        },
+        "CUSTOMER_NOT_FOUND": {
+            "reason": "Customer email is not registered in ERP (tblRegistration).",
+            "solution": "Register the customer in ERP master or verify email address."
+        }
+    }
+
     try:
         cursor.execute(
             "SELECT error_reason, recommended_solution FROM dbo.pobrain_erp_errors_master WHERE error_code = ?",
@@ -839,6 +986,9 @@ def lookup_erp_error(cursor, error_code: str) -> Dict[str, str]:
     except Exception as exc:
         log.warning(f"Failed to query pobrain_erp_errors_master for {error_code}: {exc}")
     
+    if error_code in known_defaults:
+        return known_defaults[error_code]
+
     # Fallback default values
     return {
         "reason": "An unexpected error occurred during the ERP insertion process.",
@@ -854,6 +1004,8 @@ def send_erp_notification_email(
     error_details: Optional[Dict[str, str]] = None
 ) -> None:
     """Send an email notification to the internal CC list regarding the ERP insertion status."""
+    if not ENABLE_OUTBOUND_EMAILS:
+        return
     import smtplib
     from email.mime.multipart import MIMEMultipart
     from email.mime.text      import MIMEText
@@ -970,11 +1122,14 @@ def send_erp_notification_email(
 </body>
 </html>"""
 
+        recipient_override = get_order_acknowledgment_recipient_override()
+        notification_recipients = [recipient_override] if recipient_override else list(SMTP_INTERNAL_CC)
+
         # Compose MIME message
         msg = MIMEMultipart("alternative")
         msg["Subject"] = notification_subject
         msg["From"]    = f"{SMTP_FROM_NAME} <{SMTP_FROM_ADDRESS}>"
-        msg["To"]      = ", ".join(SMTP_INTERNAL_CC)
+        msg["To"]      = ", ".join(notification_recipients)
         msg.attach(MIMEText(html_body, "html", "utf-8"))
 
         # Send via SMTP
@@ -982,9 +1137,9 @@ def send_erp_notification_email(
             server.ehlo()
             server.starttls()
             server.login(SMTP_USERNAME, SMTP_PASSWORD)
-            server.sendmail(SMTP_FROM_ADDRESS, SMTP_INTERNAL_CC, msg.as_string())
+            server.sendmail(SMTP_FROM_ADDRESS, notification_recipients, msg.as_string())
 
-        log.info(f"  ERP NOTIFICATION SENT: {status_text} for PO '{po_num}' -> {SMTP_INTERNAL_CC}")
+        log.info(f"  ERP NOTIFICATION SENT: {status_text} for PO '{po_num}' -> {notification_recipients}")
         try:
             log_to_db(
                 None, "INFO",
@@ -1011,8 +1166,8 @@ def lookup_customer_by_email(cursor, email: Optional[str]) -> Optional[Dict[str,
         cursor.execute(
             "SELECT TOP 1 PersonID, CompanyCode, Discount, "
             "ContPerson AS FullName, "
-            "Phone1 AS MobileNo, City, CompanyName "
-            "FROM dbo.tblRegistration WHERE EMailID = ?",
+            "Phone1 AS MobileNo, City, CompanyName, GSTNo "
+            "FROM dbo.tblRegistration WHERE RTRIM(LTRIM(EMailID)) = ?",
             email.strip(),
         )
         row = cursor.fetchone()
@@ -1029,6 +1184,7 @@ def lookup_customer_by_email(cursor, email: Optional[str]) -> Optional[Dict[str,
             "mobile_no":    str(row[4]).strip() if row[4] else None,
             "city":         str(row[5]).strip() if row[5] else None,
             "company_name": str(row[6]).strip() if row[6] else None,
+            "gst_no":       str(row[7]).strip() if len(row) > 7 and row[7] else None,
         }
     except Exception as e:
         log.warning(f"Failed to lookup customer for email {email}: {e}")
@@ -1168,52 +1324,81 @@ def compute_line_financials(cursor, item: Dict[str, Any], cust_discount: Optiona
     """Single source of truth for a line's money fields — used by BOTH the ERP
     (tblClientOrder) and the PO-Brain writes.
 
-    Strictly fetches and applies pricing, discount %, and GST % from the database only.
-    No fallback to email values. Normalizes quantity to pack counts.
+    Pure Extraction: Uses the exact numbers extracted directly from the PO document without synthetic recalculations.
     """
     raw_qty = _to_decimal(item.get("quantity"))
-    pack_size = item.get("pack_size")
-    
-    qty = normalize_quantity_to_packs(raw_qty, pack_size)
-    if qty is None:
-        qty = 1.0
+    qty = raw_qty if (raw_qty is not None and raw_qty > 0) else 1.0
 
-    # Resolve unit price strictly from database stock tables (no fallback to email)
-    db_price = lookup_db_unit_price(cursor, resolved_catalog_no, pack_size, branch_location, uom=item.get("unit_of_measure"))
-    unit_price = db_price if db_price is not None else 0.0
+    unit_price = _to_decimal(item.get("unit_price")) or 0.0
 
-    # Calculate price based on DB unit price and normalized pack quantity
-    price = qty * unit_price
+    # Basic / Gross line amount (before discount)
+    basic_amt = _to_decimal(item.get("basic_amount")) or _to_decimal(item.get("amount"))
+    if basic_amt is None or basic_amt <= 0:
+        basic_amt = qty * unit_price
+    price = basic_amt
 
-    # Discount %: Strictly from customer master (ignore email/PO discount)
-    disc_pct = _to_pct(cust_discount) if cust_discount is not None else 0.0
+    # Discount: Check both discount_amount (value) and discount_percent (%)
+    disc_val = _to_decimal(item.get("discount_amount"))
+    disc_pct = _to_pct(item.get("discount_percent")) or _to_pct(item.get("discount"))
 
-    # GST %: Strictly from database master (ignore email/PO GST)
-    gst_pct = resolve_gst_rate(cursor, item.get("cas_number"), item.get("cat_number"), item.get("product_name"))
-    if gst_pct is None:
-        gst_pct = 0.0
+    if disc_val is not None and disc_val > 0:
+        discount_amt = disc_val
+        if disc_pct is None and basic_amt > 0:
+            disc_pct = round((disc_val / basic_amt) * 100.0, 2)
+    elif disc_pct is not None and disc_pct > 0:
+        discount_amt = basic_amt * disc_pct / 100.0
+    else:
+        disc_pct = _to_pct(cust_discount) if cust_discount is not None else 0.0
+        discount_amt = basic_amt * disc_pct / 100.0
 
-    discount_amt = price * disc_pct / 100.0
-    discount_price = price - discount_amt
-    gst_amount = discount_price * gst_pct / 100.0
+    # Net amount after discount (before tax)
+    net_amt = _to_decimal(item.get("net_amount"))
+    if net_amt is not None and net_amt > 0:
+        discount_price = net_amt
+    else:
+        discount_price = max(0.0, price - discount_amt)
 
-    # Determine CGST/SGST vs IGST split
+    # GST Rate & Amount
+    po_gst_rate = _to_pct(item.get("gst_rate"))
+    if po_gst_rate is not None and po_gst_rate > 0:
+        gst_pct = po_gst_rate
+    else:
+        gst_pct = resolve_gst_rate(cursor, item.get("cas_number"), resolved_catalog_no or item.get("cat_number"), item.get("product_name"))
+        if gst_pct is None:
+            gst_pct = 0.0
+
+    po_gst_amt = _to_decimal(item.get("gst_amount"))
+    if po_gst_amt is not None and po_gst_amt > 0:
+        gst_amount = po_gst_amt
+    else:
+        gst_amount = discount_price * gst_pct / 100.0
+
+    # Tax breakdown (CGST/SGST vs IGST)
+    po_cgst = _to_decimal(item.get("cgst_number"))
+    po_sgst = _to_decimal(item.get("sgst_number"))
+    po_igst = _to_decimal(item.get("igst_number"))
+
     cgst_a, sgst_a, igst_a = None, None, None
     cgst_r, sgst_r, igst_r = None, None, None
-    
-    is_igst = False
-    delivery_addr = str(item.get("delivery_address") or "").lower()
-    if delivery_addr and not any(kw in delivery_addr for kw in ("telangana", "hyderabad", "secunderabad", "nacharam", "mallapur")):
-        is_igst = True
 
-    if is_igst:
+    if po_igst is not None and po_igst > 0:
         igst_r = gst_pct
-        igst_a = gst_amount
-    else:
+        igst_a = po_igst
+    elif (po_cgst is not None and po_cgst > 0) or (po_sgst is not None and po_sgst > 0):
         cgst_r = gst_pct / 2.0
         sgst_r = gst_pct / 2.0
-        cgst_a = gst_amount / 2.0
-        sgst_a = gst_amount / 2.0
+        cgst_a = po_cgst if po_cgst is not None else (gst_amount / 2.0)
+        sgst_a = po_sgst if po_sgst is not None else (gst_amount / 2.0)
+    else:
+        delivery_addr = str(item.get("delivery_address") or "").lower()
+        if delivery_addr and not any(kw in delivery_addr for kw in ("telangana", "hyderabad", "secunderabad", "nacharam", "mallapur")):
+            igst_r = gst_pct
+            igst_a = gst_amount
+        else:
+            cgst_r = gst_pct / 2.0
+            sgst_r = gst_pct / 2.0
+            cgst_a = gst_amount / 2.0
+            sgst_a = gst_amount / 2.0
 
     return {
         "qty": qty, 
@@ -1231,6 +1416,116 @@ def compute_line_financials(cursor, item: Dict[str, Any], cust_discount: Optiona
     }
 
 
+def get_order_acknowledgment_recipient_override() -> Optional[str]:
+    """Check appsettings.json for OrderAcknowledgmentRecipientEmail override."""
+    try:
+        appsettings_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "API", "appsettings.json")
+        if os.path.isfile(appsettings_path):
+            with open(appsettings_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                val = data.get("SmtpSettings", {}).get("OrderAcknowledgmentRecipientEmail")
+                if val and str(val).strip():
+                    return str(val).strip()
+    except Exception as e:
+        log.debug(f"Could not load OrderAcknowledgmentRecipientEmail from appsettings.json: {e}")
+    return None
+
+
+def send_order_acknowledgment_via_api(
+    order_id: int,
+    po_num: str,
+    vendor_email: str,
+    customer: dict,
+    items: List[Dict[str, Any]],
+    comments: Optional[str] = None,
+    financials: Optional[List[Dict[str, Any]]] = None,
+) -> bool:
+    """Send order acknowledgment email via the centralized PO-Brain Backend API.
+    
+    Returns True if successfully sent via the API, or False to fall back to direct SMTP.
+    """
+    import urllib.request
+    import urllib.error
+    
+    api_url = os.environ.get("BACKEND_API_URL", "https://coreapiv1pobrain.pobrainhyma.com").rstrip("/")
+    endpoint = f"{api_url}/api/emails/order-acknowledgment"
+
+    financials = financials or []
+    api_items = []
+    for idx, item in enumerate(items, 1):
+        fin = financials[idx - 1] if idx - 1 < len(financials) else {}
+        qty = float(fin.get("qty") or item.get("quantity") or 1.0)
+        unit_price = float(fin.get("unit_price") or item.get("unit_price") or 0.0)
+        price = float(fin.get("price") or item.get("amount") or (qty * unit_price))
+        disc_pct = float(fin.get("disc_pct") or 0.0)
+        disc_price = float(fin.get("discount_price") or (price * (100.0 - disc_pct) / 100.0))
+        gst_pct = float(fin.get("gst_pct") or item.get("_resolved_gst_pct") or 18.0)
+        gst_price = float(fin.get("gst_amount") or (disc_price * gst_pct / 100.0))
+        total_item = float(fin.get("line_total") or (disc_price + gst_price))
+
+        api_items.append({
+            "orderNo": order_id,
+            "itemCode": item.get("cat_number") or item.get("item_code") or "",
+            "hsnCode": item.get("hsn_code") or "",
+            "gstRate": gst_pct,
+            "casNo": item.get("cas_number") or "",
+            "chemicalName": item.get("product_name") or "",
+            "packSize": item.get("pack_size") or item.get("unit_of_measure") or "",
+            "quantity": qty,
+            "unitPrice": unit_price,
+            "price": price,
+            "discountPercent": disc_pct,
+            "discountPrice": disc_price,
+            "gstPrice": gst_price,
+            "totalPrice": total_item
+        })
+
+    payload = {
+        "orderId": order_id,
+        "poNumber": po_num,
+        "recipientEmail": vendor_email,
+        "customer": {
+            "companyName": customer.get("company_name") or customer.get("company_code") or "",
+            "customerName": customer.get("full_name") or "Customer",
+            "email": vendor_email,
+            "contactNo": customer.get("mobile_no") or "",
+            "city": customer.get("city") or "",
+            "gstNo": customer.get("gst_no") or "",
+            "comments": comments or ""
+        },
+        "items": api_items,
+        "comments": comments
+    }
+
+    try:
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(
+            endpoint,
+            data=data,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "PO-Brain-Extractor/1.0"
+            },
+            method="POST"
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            if resp.status in (200, 201):
+                log.info(f"  EMAIL SENT via Backend API: Order {order_id} (PO: '{po_num}') -> {vendor_email}")
+                try:
+                    log_to_db(
+                        None, "INFO",
+                        f"Order acknowledgment email sent via Backend API to {vendor_email} for Order {order_id} (PO: '{po_num}').",
+                        vendor_email, f"Hyma | Web | Order | {order_id}"
+                    )
+                except Exception:
+                    pass
+                return True
+        return False
+    except Exception as e:
+        log.warning(f"  Backend API email endpoint failed or unreachable ({endpoint}): {e}. Falling back to direct SMTP.")
+        return False
+
+
 def send_order_acknowledgment_email(
     order_id: int,
     po_num: str,
@@ -1240,18 +1535,19 @@ def send_order_acknowledgment_email(
     comments: Optional[str] = None,
     financials: Optional[List[Dict[str, Any]]] = None,
 ) -> None:
-    """Send a rich HTML order acknowledgment email to the customer + internal CC.
+    """Send a rich HTML order acknowledgment email to the customer + internal CC."""
+    if not ENABLE_OUTBOUND_EMAILS:
+        return
 
-    Recipients:
-      TO  : vendor_email (the buyer who placed the PO)
-      CC  : SMTP_INTERNAL_CC (e.g. sales@hymasynthesis.com)
-    Template: Hyma standard order acknowledgment with line-item table + summary.
+    recipient_override = get_order_acknowledgment_recipient_override()
+    effective_vendor_email = recipient_override if recipient_override else vendor_email
 
-    `financials` is the list of per-item money dicts (from compute_line_financials),
-    computed DURING the DB transaction and passed in so this function needs no DB
-    connection — it is sent AFTER the transaction commits, never holding locks.
-    Errors are caught and logged so they never affect the order.
-    """
+    # ── Attempt via Backend API endpoint first ─────────────────────────────────
+    try:
+        if send_order_acknowledgment_via_api(order_id, po_num, effective_vendor_email, customer, items, comments, financials):
+            return
+    except Exception as api_err:
+        log.warning(f"  send_order_acknowledgment_via_api raised unexpected error: {api_err}. Proceeding with direct SMTP.")
     financials = financials or []
     import smtplib
     from email.mime.multipart import MIMEMultipart
@@ -1356,6 +1652,14 @@ def send_order_acknowledgment_email(
 </style>
 </head>
 <body>
+<div style="background-color: #f0f7ff; border: 1px solid #c7dffd; border-left: 4px solid #1a5276; padding: 12px 16px; margin-bottom: 20px; border-radius: 6px; font-family: Arial, sans-serif;">
+  <p style="margin: 0; font-size: 13px; color: #1a5276; font-weight: bold;">
+    &#9432; Automated Order Acknowledgment Notice
+  </p>
+  <p style="margin: 4px 0 0 0; font-size: 12px; color: #333333; line-height: 1.5;">
+    This email was automatically generated and processed by the <strong>PO-Brain Automation System</strong> following successful ERP order creation.
+  </p>
+</div>
 <p>Dear <strong>{full_name}</strong>,</p>
 <p>Thank you for your order.</p>
 <p>We acknowledge the receipt of the order copy. The material ordered against
@@ -1410,15 +1714,24 @@ def send_order_acknowledgment_email(
 </html>"""
 
         # ── Compose MIME message ─────────────────────────────────────────────
+        if recipient_override:
+            effective_to = recipient_override
+            effective_ccs = []
+            log.info(f"  Order acknowledgment recipient override active: sending ONLY to {effective_to} (CCs suppressed)")
+        else:
+            effective_to = vendor_email
+            effective_ccs = list(SMTP_INTERNAL_CC)
+
         msg = MIMEMultipart("alternative")
         msg["Subject"] = f"Hyma | Web | Order | {order_id}"
         msg["From"]    = f"{SMTP_FROM_NAME} <{SMTP_FROM_ADDRESS}>"
-        msg["To"]      = vendor_email
-        msg["Cc"]      = ", ".join(SMTP_INTERNAL_CC)
+        msg["To"]      = effective_to
+        if effective_ccs:
+            msg["Cc"]  = ", ".join(effective_ccs)
         msg.attach(MIMEText(html_body, "html", "utf-8"))
 
         # ── Send via SMTP (STARTTLS) ─────────────────────────────────────────
-        all_recipients = [vendor_email] + SMTP_INTERNAL_CC
+        all_recipients = [effective_to] + effective_ccs
         with smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20) as server:
             server.ehlo()
             server.starttls()
@@ -1427,7 +1740,7 @@ def send_order_acknowledgment_email(
 
         log.info(
             f"  EMAIL SENT: Order acknowledgment for Order {order_id} / PO '{po_num}' "
-            f"-> {vendor_email}  CC: {SMTP_INTERNAL_CC}"
+            f"-> {effective_to}" + (f"  CC: {effective_ccs}" if effective_ccs else " (no CCs)")
         )
         try:
             log_to_db(
@@ -1504,10 +1817,11 @@ def insert_into_legacy_tables(
             #   CatalogNo ← Hyma catalog no from tblGroupSubNames (else PO value/NULL)
             #   PackCode  ← Avra2020_PackingCodes match on the PO pack size (else NULL)
             #   HSNCode   ← Resolved HSNCODE from tblGroupSubNames matching catalog_no
-            catalog_no, resolved_hsn = resolve_product_details(cursor, item.get("cas_number"), item.get("cat_number"), item.get("product_name"))
+            catalog_no, resolved_hsn, resolved_cas, resolved_name = resolve_product_details(cursor, item.get("cas_number"), item.get("cat_number"), item.get("product_name"))
             pack_code = lookup_pack_code(cursor, item.get("pack_size"))
+            final_chem_name = clean_product_name(item.get("product_name"), catalog_no, resolved_name)
 
-            # Single shared money calc (PO-first discount/GST, GST on the NET price).
+            # Single shared money calc (strictly PO extracted values).
             fin = compute_line_financials(cursor, item, cust_discount, resolved_catalog_no=catalog_no, branch_location=branch_location)
             line_financials.append(fin)
 
@@ -1519,8 +1833,9 @@ def insert_into_legacy_tables(
             gst_tax        = fin["gst_pct"]           # GST %  (PO else GSTPER master)
             gst_price      = fin["gst_amount"]        # GST charged on the NET price
 
-            # Resolve HSN fallback: DB resolved HSNCODE -> else extracted PO HSNCode
+            # Resolve HSN & CAS fallback: DB resolved -> else extracted PO value
             final_hsn = resolved_hsn if resolved_hsn else (item.get("hsn_code") or "")
+            final_cas = resolved_cas if resolved_cas else (item.get("cas_number") or None)
 
             insert_sql = """
             INSERT INTO dbo.tblClientOrder (
@@ -1536,8 +1851,8 @@ def insert_into_legacy_tables(
                 company_code,                                       # CompanyCode (tblRegistration)
                 pack_code,                                          # PackCode (Avra2020_PackingCodes)
                 _clean_pack_size_display(item.get("pack_size"))[:50] if _has_value(item.get("pack_size")) else None,  # PackSize varchar(50)
-                item.get("cas_number")[:30] if item.get("cas_number") else None,  # CASNo
-                item.get("product_name")[:500] if item.get("product_name") else None,  # ChemicalName
+                final_cas[:30] if final_cas else None,              # CASNo
+                final_chem_name[:500] if final_chem_name else None, # ChemicalName
                 catalog_no[:50] if catalog_no else None,            # CatalogNo (Hyma catalog, tblGroupSubNames)
                 qty,                                                # Quantity
                 unit_price,                                         # UnitPrice
@@ -1547,7 +1862,7 @@ def insert_into_legacy_tables(
                 price,                                              # Price
                 int(discount) if discount is not None else None,    # Discount % (PO else customer master)
                 discount_price,                                     # DiscountPrice (NET price after discount)
-                item.get("cas_number")[:30] if item.get("cas_number") else None,  # CAS
+                final_cas[:30] if final_cas else None,              # CAS
                 new_order_id,                                       # OrderID (numeric ERP order no.)
                 po_num[:50] if po_num else None,                    # POID (PO reference string)
                 0,                                                  # Flag (default 0)
@@ -1564,6 +1879,7 @@ def insert_into_legacy_tables(
             # Start with a copy of the raw GPT item, then overlay DB-resolved values
             # so the email shows the authoritative ERP catalog code and GST rate.
             enriched = dict(item)
+            enriched["product_name"] = final_chem_name
             enriched["pack_size"] = _clean_pack_size_display(item.get("pack_size"))
             if catalog_no:
                 enriched["cat_number"] = catalog_no
@@ -1619,6 +1935,7 @@ def insert_into_legacy_tables(
             "full_name":    customer.get("full_name"),
             "mobile_no":    customer.get("mobile_no"),
             "city":         customer.get("city"),
+            "gst_no":       customer.get("gst_no"),
             "discount":     cust_discount,
         }
         email_comments = None
@@ -1835,10 +2152,35 @@ def save_parsed_data_to_db(
                     email_data.get("to"), first.get("delivery_address")
                 )
 
-                # Resolve the ERP customer using the envelope sender email address directly
+                # Resolve the vendor email:
+                # Rule: If mail has PDF attachment, vendor email is taken from the PDF if present.
+                #       If PDF has no email (or if normal mail with subject & body),
+                #       AUTOMATICALLY FALLBACK to the sender's email address ("From:").
+                has_pdf_attachment = bool(email_data.get("attachments")) or (attachment_db_id is not None)
                 from email.utils import parseaddr
-                _, sender_email = parseaddr(email_data.get("from") or "")
-                v_email = sender_email.strip()
+
+                def _extract_email_addr(raw_val: Any) -> str:
+                    if not raw_val or not _has_value(raw_val):
+                        return ""
+                    raw_str = str(raw_val).strip()
+                    for part in re.split(r'[,;]', raw_str):
+                        part = part.strip()
+                        if not part:
+                            continue
+                        _, parsed = parseaddr(part)
+                        cand = (parsed or part).strip()
+                        if "@" in cand and "." in cand.split("@")[-1]:
+                            return cand
+                    return ""
+
+                # 1. Extracted from PDF (if PDF attachment has an email)
+                pdf_email = _extract_email_addr(first.get("vendor_email")) if has_pdf_attachment else ""
+
+                # 2. Sender email directly from "From:" header
+                sender_email = _extract_email_addr(email_data.get("from"))
+
+                # Vendor email: PDF email if present, otherwise always the sender who sent the email
+                v_email = pdf_email if pdf_email else sender_email
 
                 customer        = lookup_customer_by_email(cursor, v_email)
                 po_company_code = customer["company_code"] if customer else None
@@ -1854,23 +2196,22 @@ def save_parsed_data_to_db(
                     iamt = _to_decimal(i.get("amount"))
                     if not _has_value(i.get("product_name")) and not iqty and not iamt:
                         continue
-                    # Resolve HSN and catalog details first
-                    cat_no, resolved_hsn = resolve_product_details(cursor, i.get("cas_number"), i.get("cat_number"), i.get("product_name"))
-                    # Enforce branch-specific price lookup inside financials
+                    # Resolve HSN, CAS, catalog details, and master ChemicalName
+                    cat_no, resolved_hsn, resolved_cas, resolved_name = resolve_product_details(cursor, i.get("cas_number"), i.get("cat_number"), i.get("product_name"))
                     fin = compute_line_financials(cursor, i, cust_discount, resolved_catalog_no=cat_no, branch_location=branch)
-                    line_fins.append((i, cat_no, resolved_hsn, fin))
+                    line_fins.append((i, cat_no, resolved_hsn, resolved_cas, resolved_name, fin))
 
-                # PO-level totals:
-                #   subtotal_amount      = Σ gross price
-                #   total_discount_amount= Σ discount taken off
-                #   total_tax_amount     = Σ GST (charged on the net price)
-                #   total_amount (grand) = Σ net price + Σ GST  (= subtotal − discount + tax)
-                qty_sum     = sum(item_info[3]["qty"] or 0.0 for item_info in line_fins)
-                subtotal    = sum(item_info[3]["price"] or 0.0 for item_info in line_fins)
-                tax_sum     = sum(item_info[3]["gst_amount"] or 0.0 for item_info in line_fins)
-                total_net   = sum(item_info[3]["discount_price"] or 0.0 for item_info in line_fins)
-                total_disc  = sum(item_info[3]["discount_amt"] or 0.0 for item_info in line_fins)
-                grand_total = total_net + tax_sum
+                # PO-level totals: strictly use document summary numbers if present
+                doc_subtotal = _to_decimal(first.get("po_subtotal_amount")) or _to_decimal(first.get("po_basic_amount"))
+                doc_discount = _to_decimal(first.get("po_total_discount"))
+                doc_tax      = _to_decimal(first.get("po_total_tax"))
+                doc_grand    = _to_decimal(first.get("po_grand_total"))
+
+                qty_sum     = sum(item_info[-1]["qty"] or 0.0 for item_info in line_fins)
+                subtotal    = doc_subtotal if (doc_subtotal is not None and doc_subtotal > 0) else sum(item_info[-1]["price"] or 0.0 for item_info in line_fins)
+                total_disc  = doc_discount if (doc_discount is not None and doc_discount >= 0) else sum(item_info[-1]["discount_amt"] or 0.0 for item_info in line_fins)
+                tax_sum     = doc_tax      if (doc_tax is not None and doc_tax > 0) else sum(item_info[-1]["gst_amount"] or 0.0 for item_info in line_fins)
+                grand_total = doc_grand    if (doc_grand is not None and doc_grand > 0) else (subtotal - (total_disc or 0.0) + tax_sum)
                 total_discount_amt = total_disc if total_disc else None
 
                 # 2. Insert into dbo.pobrain_purchase_orders (PO Master)
@@ -1917,19 +2258,20 @@ def save_parsed_data_to_db(
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, DATEADD(MINUTE, 330, GETUTCDATE()))
                 """
                 line_no = 0
-                for item, catalog_no, resolved_hsn, fin in line_fins:
+                for item, catalog_no, resolved_hsn, resolved_cas, resolved_name, fin in line_fins:
                     line_no += 1
-                    prod_name  = item.get("product_name")
+                    prod_name  = clean_product_name(item.get("product_name"), catalog_no, resolved_name)
                     pack_size = _clean_pack_size_display(item.get("pack_size"))
                     pack_code = lookup_pack_code(cursor, pack_size)
                     item_code = catalog_no[:50] if catalog_no else None
                     final_hsn = resolved_hsn if resolved_hsn else (item.get("hsn_code") or "")
+                    final_cas = resolved_cas if resolved_cas else (item.get("cas_number") or None)
 
                     li_params = (
                         po_id,
                         line_no,
                         prod_name[:500] if (prod_name and _has_value(prod_name)) else "Unspecified Item",
-                        item.get("cas_number")[:30]  if item.get("cas_number")  else None,
+                        final_cas[:30] if final_cas else None,
                         catalog_no[:50]               if catalog_no              else None,
                         final_hsn[:20]                if final_hsn               else None,
                         fin["qty"] or 0.0,
@@ -1968,6 +2310,15 @@ def save_parsed_data_to_db(
                 
                 if ENABLE_LEGACY_ERP_INSERT:
                     try:
+                        # Validation: Any PO (email body or attachment) with only product details and no commercial prices
+                        all_zero_prices = (
+                            (grand_total is None or grand_total <= 0) and
+                            all((itm[4]["price"] is None or itm[4]["price"] <= 0) for itm in line_fins)
+                        )
+                        if all_zero_prices:
+                            err_code = "MISSING_PRICE"
+                            raise ValueError("No price information found (Total amount is 0.00). Commercial pricing is required before ERP order creation.")
+
                         if not v_email:
                             err_code = "MISSING_EMAIL"
                             raise ValueError("No vendor/buyer email address was provided or extracted.")
@@ -2057,7 +2408,7 @@ def save_parsed_data_to_db(
                         ))
                         try:
                             # Map error category ID (2: VALIDATION_ERROR, 8: MISSING_DATA, 14: UNKNOWN_ERROR)
-                            err_cat_id = 8 if err_code == "MISSING_EMAIL" else (2 if err_code == "CUSTOMER_NOT_FOUND" else 14)
+                            err_cat_id = 8 if err_code in ("MISSING_EMAIL", "MISSING_PRICE") else (2 if err_code == "CUSTOMER_NOT_FOUND" else 14)
                             first_prod = (first.get("product_name") or "PO Line Item")[:500] if first else "PO Line Item"
                             ft_erp_sql = """
                             INSERT INTO dbo.pobrain_failed_transactions (
@@ -2171,10 +2522,12 @@ def save_parsed_data_to_db(
     # transaction lock-ups on pobrain_emails / pobrain_notifications).
     for lg in deferred_logs:
         log_to_db(*lg)
-    for ep in deferred_emails:
-        send_order_acknowledgment_email(**ep)
-    for nep in deferred_notification_emails:
-        send_erp_notification_email(**nep)
+
+    if ENABLE_OUTBOUND_EMAILS:
+        for ep in deferred_emails:
+            send_order_acknowledgment_email(**ep)
+        for nep in deferred_notification_emails:
+            send_erp_notification_email(**nep)
 
     return stats, success_list, failure_list
 
@@ -2362,6 +2715,19 @@ def is_likely_po_email(sender: str, subject: str, body: str, attachments: list) 
     unofficial/formal phrasing differences, or quotation/rate inquiries.
     """
     sender_l = (sender or "").lower()
+    subject_l = (subject or "").lower()
+    body_l = (body or "").lower()
+
+    # ── Anti-loop guard: ignore PO-Brain's own outgoing acknowledgment/system emails ──
+    if (
+        "hyma | web | order |" in subject_l
+        or "erp pipeline | po:" in subject_l
+        or subject_l.strip().startswith("registration details")
+        or "automated order acknowledgment notice" in body_l
+        or "po-brain automation system" in body_l
+        or "we acknowledge the receipt of the order copy" in body_l
+    ):
+        return False, "anti-loop guard: PO-Brain outgoing acknowledgment/system email"
 
     # ── Hard blocklist: known non-PO senders ──────────────────────────────────
     for blocked in PO_SENDER_BLOCKLIST:
@@ -2522,16 +2888,18 @@ def process_single_email_bytes(raw_bytes: bytes, uid: Optional[str], watcher: Op
         is_ocr_needed = False
 
         if attachments:
-            # Route A: Extract ALL attached PDF(s)
-            source_type = "PDF_ATTACHMENT"
+            # Route A: Extract ALL attached documents (PDF / Excel / CSV)
+            source_type = "ATTACHMENT"
             now_attach = now_ist()
             extracted_text_blocks = []
             
             with tempfile.TemporaryDirectory() as tmpdir:
                 for att_idx, (filename, payload) in enumerate(attachments, 1):
-                    pdf_path = os.path.join(tmpdir, f"{att_idx}_{filename}")
-                    with open(pdf_path, "wb") as f:
+                    att_path = os.path.join(tmpdir, f"{att_idx}_{filename}")
+                    with open(att_path, "wb") as f:
                         f.write(payload)
+
+                    att_ext = (os.path.splitext(filename)[1].lstrip(".").lower() or "pdf")[:20]
 
                     # Insert attachment metadata into dbo.pobrain_email_attachments (Status: ATTACH_PARSING = 12)
                     with _db_conn() as conn:
@@ -2542,9 +2910,9 @@ def process_single_email_bytes(raw_bytes: bytes, uid: Optional[str], watcher: Op
                         INSERT INTO dbo.pobrain_email_attachments (
                             email_id, file_name, file_type, file_size_bytes, storage_path, file_hash, 
                             status_id, ocr_required, created_at, created_by
-                        ) OUTPUT INSERTED.attachment_id VALUES (?, ?, 'pdf', ?, '/storage/temp', ?, 12, 0, DATEADD(MINUTE, 330, GETUTCDATE()), 'SYSTEM')
+                        ) OUTPUT INSERTED.attachment_id VALUES (?, ?, ?, ?, '/storage/temp', ?, 12, 0, DATEADD(MINUTE, 330, GETUTCDATE()), 'SYSTEM')
                         """
-                        cursor.execute(sql_att, email_db_id, filename[:500], len(payload), file_hash)
+                        cursor.execute(sql_att, email_db_id, filename[:500], att_ext, len(payload), file_hash)
                         att_row = cursor.fetchone()
                         att_id = att_row[0] if att_row else None
                         if attachment_db_id is None:
@@ -2555,9 +2923,9 @@ def process_single_email_bytes(raw_bytes: bytes, uid: Optional[str], watcher: Op
 
                     log_to_db(email_db_id, "INFO", f"Saved attachment metadata for #{att_idx} ({filename}). Hash = {file_hash[:16]}...", sender, subject, correlation_id)
 
-                    # Extract Text (Native vs OCR)
+                    # Extract Text (PDF / OCR / Excel / CSV)
                     now_parse = now_ist()
-                    att_text, is_ocr_needed = extract_text_from_pdf(pdf_path)
+                    att_text, is_ocr_needed, _ = extract_text_from_attachment(att_path)
                     
                     with _db_conn() as conn:
                         cursor = conn.cursor()

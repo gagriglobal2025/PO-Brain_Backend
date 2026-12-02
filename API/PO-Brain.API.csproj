@@ -6,10 +6,12 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>POBrain.API</RootNamespace>
     <AssemblyName>POBrain.API</AssemblyName>
+    <NoWarn>$(NoWarn);EF1002;NU1902;NU1603</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
     <!-- EF Core + SQL Server -->
+    <PackageReference Include="MailKit" Version="4.8.0" />
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="8.0.4" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="8.0.4" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.4">

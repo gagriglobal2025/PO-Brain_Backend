@@ -19,10 +19,27 @@ public class AuthController(IAuthService authService) : ControllerBase
         return result.Success ? Ok(result) : Unauthorized(result);
     }
 
+    [HttpPost("refresh")]
+    [AllowAnonymous]
+    public async Task<IActionResult> Refresh([FromBody] RefreshTokenRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.RefreshToken))
+            return Unauthorized(new { success = false, message = "Refresh token is required." });
+
+        var ip     = HttpContext.Connection.RemoteIpAddress?.ToString();
+        var result = await authService.RefreshTokenAsync(request.RefreshToken, ip);
+        return result.Success ? Ok(result) : Unauthorized(result);
+    }
+
     [HttpPost("logout")]
-    [Authorize]
-    public IActionResult Logout() =>
-        Ok(new { success = true, message = "Logged out successfully." });
+    [AllowAnonymous]
+    public async Task<IActionResult> Logout([FromBody] RefreshTokenRequest? request = null)
+    {
+        if (!string.IsNullOrWhiteSpace(request?.RefreshToken))
+            await authService.RevokeRefreshTokenAsync(request.RefreshToken);
+
+        return Ok(new { success = true, message = "Logged out successfully." });
+    }
 
     [HttpPost("forgot-password")]
     [AllowAnonymous]

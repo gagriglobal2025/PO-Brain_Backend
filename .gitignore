@@ -14,6 +14,8 @@
 **/[Bb]in/
 [Oo]bj/
 **/[Oo]bj/
+[Pp]ublish/
+**/[Pp]ublish/
 
 # Logs
 [Ll]og/

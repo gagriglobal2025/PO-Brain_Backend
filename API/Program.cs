@@ -131,6 +131,7 @@ builder.Services.AddHealthChecks()
 
 // ── Background Services ───────────────────────────────────────────────────────
 builder.Services.AddHostedService<HealthBroadcastService>();
+builder.Services.AddHostedService<RetentionCleanupService>();
 
 // ═════════════════════════════════════════════════════════════════════════════
 var app = builder.Build();

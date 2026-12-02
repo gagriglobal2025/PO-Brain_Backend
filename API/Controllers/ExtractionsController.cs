@@ -15,8 +15,43 @@ public class ExtractionsController(IExtractionService extractionService, ILogger
     public async Task<IActionResult> GetAll(
         [FromQuery] string? search,
         [FromQuery] int page     = 1,
-        [FromQuery] int pageSize = 50) =>
-        Ok(await extractionService.GetAllAsync(search, page, pageSize));
+        [FromQuery] int pageSize = 50,
+        [FromQuery] string? erpStatus = null,
+        [FromQuery] string? errorCode = null) =>
+        Ok(await extractionService.GetAllAsync(search, page, pageSize, erpStatus, errorCode));
+
+    [HttpPost("mark-seen")]
+    public async Task<IActionResult> MarkAsSeen([FromQuery] string poNumber)
+    {
+        if (string.IsNullOrWhiteSpace(poNumber))
+            return BadRequest(new { message = "poNumber parameter is required." });
+
+        var updated = await extractionService.MarkAsSeenAsync(poNumber);
+        return Ok(new { success = updated });
+    }
+
+    [HttpGet("details")]
+    public async Task<IActionResult> GetDetails([FromQuery] string poNumber)
+    {
+        if (string.IsNullOrWhiteSpace(poNumber))
+            return BadRequest(new { message = "poNumber parameter is required." });
+
+        var item = await extractionService.GetByPoNumberAsync(poNumber);
+        if (item == null)
+            return NotFound(new { message = $"Purchase Order '{poNumber}' was not found." });
+
+        return Ok(item);
+    }
+
+    [HttpGet("{*poNumber}")]
+    public async Task<IActionResult> GetByPoNumber([FromRoute] string poNumber)
+    {
+        var item = await extractionService.GetByPoNumberAsync(poNumber);
+        if (item == null)
+            return NotFound(new { message = $"Purchase Order '{poNumber}' was not found." });
+
+        return Ok(item);
+    }
 
     [HttpPost("filter")]
     public async Task<IActionResult> GetWithFilters([FromBody] ExtractionFilterRequest filter) =>

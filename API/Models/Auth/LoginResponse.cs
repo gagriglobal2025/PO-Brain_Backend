@@ -5,7 +5,14 @@ public class LoginResponse
     public bool Success { get; init; }
     public string Message { get; init; } = null!;
     public string? Token { get; init; }
+    public string? RefreshToken { get; init; }
+    public int ExpiresInMinutes { get; init; }
     public UserInfo? User { get; init; }
+}
+
+public class RefreshTokenRequest
+{
+    public string RefreshToken { get; set; } = string.Empty;
 }
 
 public class UserInfo
