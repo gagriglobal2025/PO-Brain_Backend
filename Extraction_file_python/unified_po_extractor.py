@@ -418,9 +418,9 @@ def parse_email_structure(raw_bytes: bytes) -> Dict[str, Any]:
         disposition = part.get("Content-Disposition", "") or ""
         filename = _decode_hdr(part.get_filename() or "")
 
-        # Detect PDF, Excel, or CSV attachment
+        # Detect PDF, Excel, CSV, or HTML attachment
         fname_l = filename.lower()
-        is_supported_ext = fname_l.endswith((".pdf", ".xlsx", ".xlsm", ".xls", ".csv"))
+        is_supported_ext = fname_l.endswith((".pdf", ".xlsx", ".xlsm", ".xls", ".csv", ".html", ".htm"))
         is_supported_ctype = ctype in (
             "application/pdf",
             "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -554,6 +554,22 @@ def extract_text_from_csv(csv_path: str) -> str:
         return f.read().strip()
 
 
+def extract_text_from_html(html_path: str) -> str:
+    """Extracts readable text from an HTML attachment."""
+    raw_html = ""
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            with open(html_path, "r", encoding=enc, errors="strict") as f:
+                raw_html = f.read()
+            break
+        except Exception:
+            continue
+    if not raw_html:
+        with open(html_path, "r", encoding="utf-8", errors="replace") as f:
+            raw_html = f.read()
+    return _html_to_text(raw_html)
+
+
 def extract_text_from_attachment(file_path: str) -> Tuple[str, bool, str]:
     """Routes attachment extraction by extension. Returns (text, is_ocr_used, file_type)."""
     ext = os.path.splitext(file_path)[1].lower()
@@ -561,6 +577,8 @@ def extract_text_from_attachment(file_path: str) -> Tuple[str, bool, str]:
         return extract_text_from_excel(file_path), False, ext.lstrip(".")
     if ext == ".csv":
         return extract_text_from_csv(file_path), False, "csv"
+    if ext in (".html", ".htm"):
+        return extract_text_from_html(file_path), False, "html"
     text, ocr_used = extract_text_from_pdf(file_path)
     return text, ocr_used, "pdf"
 
@@ -884,9 +902,18 @@ def parse_pack_to_base_units(pack_str: Optional[str]) -> Optional[Tuple[float, s
     return None
 
 
-def lookup_db_unit_price(cursor, catalog_no: Optional[str], pack_size: Optional[str], branch_location: Optional[str], uom: Optional[str] = None) -> Optional[float]:
-    """Resolve the unit price from the branch-specific stock pricing tables strictly.
-    No default fallback to email price, but scaling from other database pack sizes is allowed.
+def lookup_db_unit_price(
+    cursor,
+    catalog_no: Optional[str],
+    pack_size: Optional[str],
+    branch_location: Optional[str],
+    uom: Optional[str] = None,
+    allow_scaling: bool = False,
+) -> Optional[float]:
+    """Resolve the unit price from the branch-specific stock pricing tables.
+
+    Matches strictly by ItemCode (catalog_no) + exact PackCode/PackSize.
+    Linear pack-size scaling is disabled by default to prevent mispricing.
     """
     if not catalog_no:
         return None
@@ -907,53 +934,74 @@ def lookup_db_unit_price(cursor, catalog_no: Optional[str], pack_size: Optional[
     elif uom and uom.strip().lower() not in ("", "n/a", "none", "null", "pcs", "box", "kit"):
         effective_pack = f"1 {uom.strip()}"
 
-    # 1. Try direct lookup first
-    if effective_pack:
-        pack_code = lookup_pack_code(cursor, effective_pack)
-        if pack_code:
-            try:
-                query = f"SELECT TOP 1 Price FROM {table_name} WHERE LTRIM(RTRIM(ItemCode)) = ? AND LTRIM(RTRIM(PackCode)) = ?"
-                cursor.execute(query, catalog_no.strip(), pack_code.strip())
-                row = cursor.fetchone()
-                if row and row[0] is not None:
-                    p_str = str(row[0]).strip()
-                    if p_str:
-                        return float(p_str)
-            except Exception as e:
-                log.warning(f"Direct price lookup failed for ItemCode={catalog_no}, PackCode={pack_code} in {table_name}: {e}")
+    if not effective_pack:
+        return None
 
-    # 2. Fallback: Parse and scale the price from another available pack size in the database
-    if effective_pack:
-        target_parsed = parse_pack_to_base_units(effective_pack)
-        if target_parsed:
-            target_val, target_unit = target_parsed
-            try:
-                # Retrieve all pack sizes and prices for this product
-                cursor.execute(f"SELECT PackSize, Price FROM {table_name} WHERE LTRIM(RTRIM(ItemCode)) = ?", catalog_no.strip())
-                db_prices = []
-                for row in cursor.fetchall():
-                    p_sz = row[0]
-                    p_str = str(row[1]).strip() if row[1] is not None else ""
-                    price_val = float(p_str) if p_str else None
-                    if price_val:
-                        parsed_db = parse_pack_to_base_units(p_sz)
-                        if parsed_db:
-                            db_prices.append((parsed_db[0], parsed_db[1], price_val))
+    # 1. Try direct PackCode match first
+    pack_code = lookup_pack_code(cursor, effective_pack)
+    if pack_code:
+        try:
+            query = f"SELECT TOP 1 Price FROM {table_name} WHERE LTRIM(RTRIM(ItemCode)) = ? AND LTRIM(RTRIM(PackCode)) = ?"
+            cursor.execute(query, catalog_no.strip(), pack_code.strip())
+            row = cursor.fetchone()
+            if row and row[0] is not None:
+                p_str = str(row[0]).strip()
+                if p_str:
+                    val = float(p_str)
+                    if val > 0:
+                        return val
+        except Exception as e:
+            log.warning(f"Direct price lookup failed for ItemCode={catalog_no}, PackCode={pack_code} in {table_name}: {e}")
 
-                # Try matching same unit type first (e.g. g vs g, ml vs ml)
-                matches = [db for db in db_prices if db[1] == target_unit]
-                if not matches and db_prices:
-                    # Cross-unit fallback: if no same unit, match any valid entry
-                    matches = db_prices
-                
-                if matches:
-                    db_val, _, db_price = matches[0]
-                    if db_val > 0.0:
-                        scaled_price = (target_val / db_val) * db_price
-                        log.info(f"Scaled unit price for ItemCode={catalog_no}, target={effective_pack} from db_size={db_val}: {scaled_price}")
-                        return scaled_price
-            except Exception as e:
-                log.warning(f"Failed to perform pricing scaling for ItemCode={catalog_no}, target={effective_pack} in {table_name}: {e}")
+    # 2. Try exact normalized PackSize match (still exact pack, no scaling)
+    target_norm = _normalize_pack(effective_pack)
+    if target_norm:
+        try:
+            cursor.execute(
+                f"SELECT PackSize, Price FROM {table_name} WHERE LTRIM(RTRIM(ItemCode)) = ?",
+                catalog_no.strip(),
+            )
+            for row in cursor.fetchall():
+                p_sz = row[0]
+                p_str = str(row[1]).strip() if row[1] is not None else ""
+                if p_str and _normalize_pack(p_sz) == target_norm:
+                    val = float(p_str)
+                    if val > 0:
+                        return val
+        except Exception as e:
+            log.warning(f"PackSize price lookup failed for ItemCode={catalog_no}, pack={effective_pack} in {table_name}: {e}")
+
+    if not allow_scaling:
+        return None
+
+    # 3. Optional fallback: Parse and scale the price from another available pack size
+    target_parsed = parse_pack_to_base_units(effective_pack)
+    if target_parsed:
+        target_val, target_unit = target_parsed
+        try:
+            cursor.execute(f"SELECT PackSize, Price FROM {table_name} WHERE LTRIM(RTRIM(ItemCode)) = ?", catalog_no.strip())
+            db_prices = []
+            for row in cursor.fetchall():
+                p_sz = row[0]
+                p_str = str(row[1]).strip() if row[1] is not None else ""
+                price_val = float(p_str) if p_str else None
+                if price_val:
+                    parsed_db = parse_pack_to_base_units(p_sz)
+                    if parsed_db:
+                        db_prices.append((parsed_db[0], parsed_db[1], price_val))
+
+            matches = [db for db in db_prices if db[1] == target_unit]
+            if not matches and db_prices:
+                matches = db_prices
+
+            if matches:
+                db_val, _, db_price = matches[0]
+                if db_val > 0.0:
+                    scaled_price = (target_val / db_val) * db_price
+                    log.info(f"Scaled unit price for ItemCode={catalog_no}, target={effective_pack} from db_size={db_val}: {scaled_price}")
+                    return scaled_price
+        except Exception as e:
+            log.warning(f"Failed to perform pricing scaling for ItemCode={catalog_no}, target={effective_pack} in {table_name}: {e}")
 
     return None
 
@@ -2191,11 +2239,45 @@ def save_parsed_data_to_db(
                 # (no product AND no qty AND no amount) are excluded here exactly as
                 # they are from the line-item insert.
                 line_fins = []
+                missing_price_reasons: List[str] = []
                 for i in items:
                     iqty = _to_decimal(i.get("quantity"))
                     iamt = _to_decimal(i.get("amount"))
                     if not _has_value(i.get("product_name")) and not iqty and not iamt:
                         continue
+
+                    # If the line has no price in the email/PO, look up price from WebStock
+                    # using ONLY the extracted catalog number (never CAS number).
+                    has_line_price = any(
+                        (_to_decimal(i.get(k)) or 0.0) > 0.0
+                        for k in ("unit_price", "basic_amount", "amount", "net_amount")
+                    )
+                    if not has_line_price:
+                        po_cat = str(i.get("cat_number")).strip() if _has_value(i.get("cat_number")) else None
+                        if po_cat:
+                            db_price = lookup_db_unit_price(
+                                cursor,
+                                po_cat,
+                                i.get("pack_size"),
+                                branch,
+                                uom=i.get("unit_of_measure"),
+                                allow_scaling=False,
+                            )
+                            if db_price is not None and db_price > 0.0:
+                                i["unit_price"] = db_price
+                                log.info(
+                                    f"  Resolved missing unit_price from WebStock for catalog '{po_cat}' "
+                                    f"(pack='{i.get('pack_size')}'): {db_price}"
+                                )
+                            else:
+                                missing_price_reasons.append(
+                                    f"No price in email and catalog '{po_cat}' (pack '{i.get('pack_size') or 'N/A'}') not found in WebStock"
+                                )
+                        else:
+                            missing_price_reasons.append(
+                                f"No price and no catalog number provided for '{i.get('product_name') or 'item'}'"
+                            )
+
                     # Resolve HSN, CAS, catalog details, and master ChemicalName
                     cat_no, resolved_hsn, resolved_cas, resolved_name = resolve_product_details(cursor, i.get("cas_number"), i.get("cat_number"), i.get("product_name"))
                     fin = compute_line_financials(cursor, i, cust_discount, resolved_catalog_no=cat_no, branch_location=branch)
@@ -2310,14 +2392,16 @@ def save_parsed_data_to_db(
                 
                 if ENABLE_LEGACY_ERP_INSERT:
                     try:
-                        # Validation: Any PO (email body or attachment) with only product details and no commercial prices
-                        all_zero_prices = (
+                        # Validation: Any PO (email body or attachment) where pricing is still missing
+                        # after catalog-only WebStock lookup (including multi-line POs with any unpriced item)
+                        any_missing_price = bool(missing_price_reasons) or (
                             (grand_total is None or grand_total <= 0) and
-                            all((itm[4]["price"] is None or itm[4]["price"] <= 0) for itm in line_fins)
+                            any((itm[-1]["price"] is None or itm[-1]["price"] <= 0) for itm in line_fins)
                         )
-                        if all_zero_prices:
+                        if any_missing_price:
                             err_code = "MISSING_PRICE"
-                            raise ValueError("No price information found (Total amount is 0.00). Commercial pricing is required before ERP order creation.")
+                            detail_msg = "; ".join(missing_price_reasons) if missing_price_reasons else "Total amount is 0.00"
+                            raise ValueError(f"Missing pricing information ({detail_msg}). Commercial pricing is required before ERP order creation.")
 
                         if not v_email:
                             err_code = "MISSING_EMAIL"
@@ -2357,6 +2441,9 @@ def save_parsed_data_to_db(
                         
                         log.warning(f"  ERP legacy insert failed (non-fatal for PO-Brain): {erp_exc}")
                         err_details = lookup_erp_error(cursor, err_code)
+                        if err_code == "MISSING_PRICE" and missing_price_reasons:
+                            err_details = dict(err_details)
+                            err_details["reason"] = f"{err_details['reason']} Details: {'; '.join(missing_price_reasons)}"
                         cursor.execute(
                             """
                             UPDATE dbo.pobrain_emails
